@@ -1,0 +1,259 @@
+import type { DrumEngine, Pattern, VoiceId } from "./types";
+import { VOICE_IDS } from "./types";
+
+type ToneModule = typeof import("tone");
+/** Minimal structural type for the step sequence (only dispose is used). */
+interface ToneSequence {
+  dispose(): unknown;
+}
+
+interface VoiceTrigger {
+  (time: number, velocity: number): void;
+}
+
+/**
+ * Tone.js implementation of {@link DrumEngine}.
+ *
+ * Tone is loaded with a dynamic import inside `ensureStarted()` so it
+ * never runs during SSR/prerendering of the Client Component, and so
+ * the (large) Tone bundle is code-split from the initial payload.
+ *
+ * Why Tone over raw Web Audio for v1: its Transport gives tempo-synced,
+ * sample-accurate scheduling plus swing/humanize for free, and its
+ * built-in synths map directly onto drum voices
+ * (MembraneSynth = kick/toms, NoiseSynth = snare,
+ * MetalSynth = hats/crash). Raw Web Audio would mean hand-rolling a
+ * lookahead scheduler and every voice's DSP. The DrumEngine interface
+ * keeps the door open to replace voices with RT-223 samples later.
+ */
+export class ToneDrumEngine implements DrumEngine {
+  private tone: ToneModule | null = null;
+  private startPromise: Promise<void> | null = null;
+  private voices = new Map<VoiceId, VoiceTrigger>();
+  private disposables: Array<{ dispose(): unknown }> = [];
+  private sequence: ToneSequence | null = null;
+  private patternGetter: (() => Pattern) | null = null;
+  private stepCallback: ((step: number) => void) | null = null;
+  private bpm = 120;
+  private volume = 0.8;
+
+  async ensureStarted(): Promise<void> {
+    if (this.tone) return;
+    if (!this.startPromise) {
+      this.startPromise = this.start();
+    }
+    try {
+      await this.startPromise;
+    } catch (error) {
+      // Allow a later user gesture to retry instead of caching failure.
+      this.startPromise = null;
+      throw error;
+    }
+  }
+
+  private async start(): Promise<void> {
+    const Tone = await import("tone");
+    // Browsers require a user gesture before audio can run; callers
+    // invoke ensureStarted() from click/pointer handlers.
+    await Tone.start();
+    this.tone = Tone;
+    this.createVoices(Tone);
+    Tone.getTransport().bpm.value = this.bpm;
+    this.applyVolume(Tone);
+  }
+
+  private createVoices(Tone: ToneModule): void {
+    const kick = new Tone.MembraneSynth({
+      pitchDecay: 0.03,
+      octaves: 6,
+      oscillator: { type: "sine" },
+      envelope: { attack: 0.001, decay: 0.38, sustain: 0.01, release: 0.4 },
+    }).toDestination();
+    this.disposables.push(kick);
+    this.voices.set("kick", (time, velocity) => {
+      kick.triggerAttackRelease("C1", "8n", time, velocity);
+    });
+
+    const snareFilter = new Tone.Filter(1800, "bandpass").toDestination();
+    const snare = new Tone.NoiseSynth({
+      noise: { type: "white" },
+      envelope: { attack: 0.001, decay: 0.17, sustain: 0, release: 0.08 },
+    }).connect(snareFilter);
+    this.disposables.push(snareFilter, snare);
+    this.voices.set("snare", (time, velocity) => {
+      snare.triggerAttackRelease("16n", time, velocity);
+    });
+
+    const closedHat = new Tone.MetalSynth({
+      harmonicity: 5.1,
+      resonance: 4000,
+      modulationIndex: 32,
+      envelope: { attack: 0.001, decay: 0.06, release: 0.02 },
+      volume: -16,
+    }).toDestination();
+    this.disposables.push(closedHat);
+    this.voices.set("closedHat", (time, velocity) => {
+      closedHat.triggerAttackRelease("G5", "32n", time, velocity);
+    });
+
+    const openHat = new Tone.MetalSynth({
+      harmonicity: 5.1,
+      resonance: 4000,
+      modulationIndex: 32,
+      envelope: { attack: 0.001, decay: 0.3, release: 0.25 },
+      volume: -16,
+    }).toDestination();
+    this.disposables.push(openHat);
+    this.voices.set("openHat", (time, velocity) => {
+      openHat.triggerAttackRelease("G5", "8n", time, velocity);
+    });
+
+    const tom1 = new Tone.MembraneSynth({
+      pitchDecay: 0.015,
+      octaves: 3,
+      oscillator: { type: "sine" },
+      envelope: { attack: 0.001, decay: 0.32, sustain: 0.01, release: 0.35 },
+    }).toDestination();
+    this.disposables.push(tom1);
+    this.voices.set("tom1", (time, velocity) => {
+      tom1.triggerAttackRelease("D2", "8n", time, velocity);
+    });
+
+    const tom2 = new Tone.MembraneSynth({
+      pitchDecay: 0.018,
+      octaves: 3.5,
+      oscillator: { type: "sine" },
+      envelope: { attack: 0.001, decay: 0.36, sustain: 0.01, release: 0.38 },
+    }).toDestination();
+    this.disposables.push(tom2);
+    this.voices.set("tom2", (time, velocity) => {
+      tom2.triggerAttackRelease("B1", "8n", time, velocity);
+    });
+
+    const tom3 = new Tone.MembraneSynth({
+      pitchDecay: 0.02,
+      octaves: 4,
+      oscillator: { type: "sine" },
+      envelope: { attack: 0.001, decay: 0.4, sustain: 0.01, release: 0.4 },
+    }).toDestination();
+    this.disposables.push(tom3);
+    this.voices.set("tom3", (time, velocity) => {
+      tom3.triggerAttackRelease("G1", "8n", time, velocity);
+    });
+
+    const crash = new Tone.MetalSynth({
+      harmonicity: 5.1,
+      resonance: 5000,
+      modulationIndex: 32,
+      envelope: { attack: 0.001, decay: 1.1, release: 0.8 },
+      volume: -13,
+    }).toDestination();
+    this.disposables.push(crash);
+    this.voices.set("crash", (time, velocity) => {
+      crash.triggerAttackRelease("G5", "4n", time, velocity);
+    });
+
+    const ride = new Tone.MetalSynth({
+      harmonicity: 8.1,
+      resonance: 6000,
+      modulationIndex: 20,
+      envelope: { attack: 0.001, decay: 0.7, release: 0.4 },
+      volume: -19,
+    }).toDestination();
+    this.disposables.push(ride);
+    this.voices.set("ride", (time, velocity) => {
+      ride.triggerAttackRelease("G5", "8n", time, velocity);
+    });
+
+    // Placeholder for the hardware's Extra 1 pad (synthesized square
+    // blip for now); replace with the sampled RT-223 sound it
+    // actually is when the sample pack lands.
+    const extra1 = new Tone.Synth({
+      oscillator: { type: "square" },
+      envelope: { attack: 0.001, decay: 0.12, sustain: 0, release: 0.08 },
+      volume: -14,
+    }).toDestination();
+    this.disposables.push(extra1);
+    this.voices.set("extra1", (time, velocity) => {
+      extra1.triggerAttackRelease("A5", "16n", time, velocity);
+    });
+  }
+
+  async trigger(voiceId: VoiceId, velocity = 0.9): Promise<void> {
+    await this.ensureStarted();
+    if (!this.tone) return;
+    this.triggerAt(voiceId, this.tone.now(), velocity);
+  }
+
+  triggerAt(voiceId: VoiceId, time: number, velocity = 0.9): void {
+    this.voices.get(voiceId)?.(time, velocity);
+  }
+
+  setBpm(bpm: number): void {
+    this.bpm = bpm;
+    if (this.tone) {
+      this.tone.getTransport().bpm.value = bpm;
+    }
+  }
+
+  setVolume(normalized: number): void {
+    this.volume = Math.min(1, Math.max(0, normalized));
+    if (this.tone) this.applyVolume(this.tone);
+  }
+
+  private applyVolume(Tone: ToneModule): void {
+    // Map 0..1 (with a floor so 0 is truly silent) onto destination dB.
+    const db = this.volume <= 0.001 ? -60 : -30 + this.volume * 30;
+    Tone.getDestination().volume.value = db;
+  }
+
+  async startSequencer(
+    getPattern: () => Pattern,
+    onStep: (step: number) => void,
+  ): Promise<void> {
+    await this.ensureStarted();
+    if (!this.tone) return;
+    const Tone = this.tone;
+    this.patternGetter = getPattern;
+    this.stepCallback = onStep;
+
+    if (!this.sequence) {
+      this.sequence = new Tone.Sequence<number>(
+        (time, step) => {
+          const pattern = this.patternGetter?.();
+          if (pattern) {
+            for (const voiceId of VOICE_IDS) {
+              if (pattern[voiceId]?.[step]) {
+                this.triggerAt(voiceId, time, 0.9);
+              }
+            }
+          }
+          Tone.getDraw().schedule(() => {
+            this.stepCallback?.(step);
+          }, time);
+        },
+        Array.from({ length: 16 }, (_, index) => index),
+        "16n",
+      ).start(0);
+    }
+
+    const transport = Tone.getTransport();
+    transport.bpm.value = this.bpm;
+    transport.start();
+  }
+
+  stopSequencer(): void {
+    this.tone?.getTransport().stop();
+  }
+
+  dispose(): void {
+    this.tone?.getTransport().stop();
+    this.sequence?.dispose();
+    this.sequence = null;
+    for (const disposable of this.disposables) disposable.dispose();
+    this.disposables = [];
+    this.voices.clear();
+    this.patternGetter = null;
+    this.stepCallback = null;
+  }
+}
