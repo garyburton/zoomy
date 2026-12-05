@@ -114,8 +114,6 @@ export default function DrumMachine() {
   const flashTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tapTimesRef = useRef<number[]>([]);
   const sampleInitRef = useRef(false);
-  const archiveInputRef = useRef<HTMLInputElement | null>(null);
-  const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     patternRef.current = pattern;
@@ -792,10 +790,9 @@ export default function DrumMachine() {
               }`}
             >
               <input
-                ref={archiveInputRef}
+                id="zoomy-pack-upload"
                 type="file"
-                accept=".rar,.zip,.wav,.mp3,.ogg,.flac,.aif,.aiff,audio/*"
-                className="hidden"
+                className="sr-only"
                 aria-label="Upload a sample pack archive or audio files"
                 onChange={(event) => {
                   const files = Array.from(event.target.files ?? []);
@@ -804,12 +801,11 @@ export default function DrumMachine() {
                 }}
               />
               <input
-                ref={folderInputRef}
+                id="zoomy-folder-upload"
                 type="file"
                 webkitdirectory=""
                 multiple
-                accept=".wav,.mp3,.ogg,.flac,.aif,.aiff,audio/*"
-                className="hidden"
+                className="sr-only"
                 aria-label="Upload an extracted sample folder"
                 onChange={(event) => {
                   const files = Array.from(event.target.files ?? []);
@@ -841,22 +837,24 @@ export default function DrumMachine() {
                     aria-label="Archive password, if the pack has one"
                     className="w-48 rounded-md border border-neutral-700 bg-neutral-800 px-2.5 py-1.5 text-sm text-neutral-100 placeholder:text-neutral-500"
                   />
-                  <button
-                    type="button"
-                    disabled={uploadBusy}
-                    onClick={() => archiveInputRef.current?.click()}
-                    className="rounded-full border border-neutral-600 bg-neutral-100 px-4 py-1.5 text-sm font-bold text-neutral-900 transition hover:bg-white disabled:opacity-60"
+                  <label
+                    htmlFor="zoomy-pack-upload"
+                    aria-disabled={uploadBusy}
+                    className={`cursor-pointer rounded-full border border-neutral-600 bg-neutral-100 px-4 py-1.5 text-sm font-bold text-neutral-900 transition hover:bg-white ${
+                      uploadBusy ? "pointer-events-none opacity-60" : ""
+                    }`}
                   >
                     {uploadBusy ? "Working…" : "Upload pack…"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={uploadBusy}
-                    onClick={() => folderInputRef.current?.click()}
-                    className="rounded-full border border-neutral-700 bg-neutral-800 px-4 py-1.5 text-sm font-medium text-neutral-200 transition hover:border-amber-400/60 disabled:opacity-60"
+                  </label>
+                  <label
+                    htmlFor="zoomy-folder-upload"
+                    aria-disabled={uploadBusy}
+                    className={`cursor-pointer rounded-full border border-neutral-700 bg-neutral-800 px-4 py-1.5 text-sm font-medium text-neutral-200 transition hover:border-amber-400/60 ${
+                      uploadBusy ? "pointer-events-none opacity-60" : ""
+                    }`}
                   >
                     Upload folder…
-                  </button>
+                  </label>
                   {countUploadedVoices(uploadedKits).a +
                     countUploadedVoices(uploadedKits).b >
                   0 ? (
