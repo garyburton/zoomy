@@ -61,7 +61,17 @@ export class ToneDrumEngine implements DrumEngine {
   private volume = 0.8;
 
   async ensureStarted(): Promise<void> {
-    if (this.tone) return;
+    if (this.tone) {
+      // Mobile browsers can interrupt/suspend the context (native
+      // select dropdowns, file pickers, notifications, calls). Once
+      // suspended, everything schedules silently forever unless we
+      // resume — Tone.start() is just context.resume(), so call it
+      // again on every entry point.
+      if (this.tone.getContext().state !== "running") {
+        await this.tone.start();
+      }
+      return;
+    }
     if (!this.startPromise) {
       this.startPromise = this.start();
     }
@@ -260,6 +270,9 @@ export class ToneDrumEngine implements DrumEngine {
     this.sampleSource = sourceId;
     this.pendingSampleFiles = files;
     if (!this.tone) return;
+    if (this.tone.getContext().state !== "running") {
+      await this.tone.start();
+    }
     if (sourceId === "synth") {
       this.activateSynthVoices();
       return;
@@ -300,7 +313,19 @@ export class ToneDrumEngine implements DrumEngine {
             // unless the player is already in "started" state, so
             // one-shot hits from stopped would silently do nothing.
             // start() also handles retriggering correctly.
-            player.start(time);
+            try {
+              player.start(time);
+            } catch {
+              // Retrigger at the same audio-clock instant (e.g. a
+              // frozen/interrupted context) trips Tone's strictly-
+              // greater start-time assertion — nudge 10ms later
+              // instead of letting the exception kill the sequencer.
+              try {
+                player.start(time + 0.01);
+              } catch {
+                // Voice stays silent this hit; playback continues.
+              }
+            }
           });
           return true;
         } catch {
