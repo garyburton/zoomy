@@ -80,21 +80,28 @@ export class ToneDrumEngine implements DrumEngine {
     // invoke ensureStarted() from click/pointer handlers.
     await Tone.start();
     this.tone = Tone;
-    // Master chain: gain staging into a compressor so stacked hits
-    // (kick + hat + crash) don't clip at the destination — clipping
-    // was the main source of crackle, especially on phones.
-    const masterGain = new Tone.Gain(0.85);
-    const compressor = new Tone.Compressor(-20, 3);
-    masterGain.connect(compressor);
-    compressor.toDestination();
+    // Master gain only — per-voice headroom (see createVoices) does
+    // the anti-clipping work. (A compressor stage was tried and
+    // removed: keep the signal path as short and boring as possible,
+    // especially on mobile browsers.)
+    const masterGain = new Tone.Gain(0.9);
+    masterGain.toDestination();
     this.masterInput = masterGain;
-    this.disposables.push(masterGain, compressor);
+    this.disposables.push(masterGain);
     this.createVoices(Tone);
     this.activateSynthVoices();
     Tone.getTransport().bpm.value = this.bpm;
     this.applyVolume(Tone);
     if (this.sampleSource !== "synth") {
-      await this.applySampleFiles(this.sampleSource, this.pendingSampleFiles);
+      try {
+        await this.applySampleFiles(this.sampleSource, this.pendingSampleFiles);
+      } catch {
+        // Sample loading must never take the synth voices down with
+        // it — applySampleFiles already falls back per voice, this
+        // is belt-and-braces for anything unexpected (e.g. blob URLs
+        // on mobile browsers).
+        this.activateSynthVoices();
+      }
     }
   }
 
@@ -264,6 +271,9 @@ export class ToneDrumEngine implements DrumEngine {
     return {
       source: this.sampleSource,
       loadedVoices: [...this.loadedSampleVoices],
+      contextState: this.tone
+        ? this.tone.getContext().state
+        : "not started",
     };
   }
 
@@ -279,9 +289,9 @@ export class ToneDrumEngine implements DrumEngine {
       VOICE_IDS.map(async (voiceId) => {
         const source = files[voiceId];
         if (!source) return false;
-        const url =
-          typeof source === "string" ? source : URL.createObjectURL(source);
+        let url = "";
         try {
+          url = typeof source === "string" ? source : URL.createObjectURL(source);
           const player = this.getOrCreatePlayer(Tone, `${sourceId}:${voiceId}`);
           await player.load(url);
           if (!player.loaded) return false;
@@ -296,7 +306,7 @@ export class ToneDrumEngine implements DrumEngine {
         } catch {
           return false;
         } finally {
-          if (typeof source !== "string") URL.revokeObjectURL(url);
+          if (url && typeof source !== "string") URL.revokeObjectURL(url);
         }
       }),
     );

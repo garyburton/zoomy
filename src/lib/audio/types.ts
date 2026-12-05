@@ -50,6 +50,8 @@ export type SampleFiles = Partial<Record<VoiceId, string | Blob>>;
 export interface SampleStatus {
   source: SoundSourceId;
   loadedVoices: VoiceId[];
+  /** AudioContext state ("running" when healthy), for diagnostics. */
+  contextState: string;
 }
 
 export interface DrumEngine {

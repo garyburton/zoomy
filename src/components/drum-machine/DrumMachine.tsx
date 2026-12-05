@@ -11,6 +11,8 @@ import {
   countUploadedVoices,
   emptyUploadedKits,
   localKitFiles,
+  localSampleUrl,
+  type LocalKitId,
   type UploadedKits,
 } from "@/lib/samples";
 import {
@@ -97,7 +99,10 @@ export default function DrumMachine() {
   const [currentStep, setCurrentStep] = useState(-1);
   const [activeVoice, setActiveVoice] = useState<VoiceId | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [soundSource, setSoundSource] = useState<SoundSourceId>("rt234-a");
+  const [soundSource, setSoundSource] = useState<SoundSourceId>("synth");
+  const [availableLocalKits, setAvailableLocalKits] = useState<LocalKitId[]>(
+    [],
+  );
   const [uploadedKits, setUploadedKits] =
     useState<UploadedKits>(emptyUploadedKits);
   const [sampleStatus, setSampleStatus] = useState<string | null>(null);
@@ -114,6 +119,7 @@ export default function DrumMachine() {
   const flashTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tapTimesRef = useRef<number[]>([]);
   const sampleInitRef = useRef(false);
+  const uploadRestoredRef = useRef(false);
 
   useEffect(() => {
     patternRef.current = pattern;
@@ -152,28 +158,65 @@ export default function DrumMachine() {
   const refreshSampleStatus = useCallback(() => {
     const status = engineRef.current?.getSampleStatus();
     if (!status) return;
+    let text: string;
     if (status.source === "synth") {
-      setSampleStatus("Synth voices (built-in)");
+      text = "Synth voices (built-in)";
     } else if (status.loadedVoices.length > 0) {
-      setSampleStatus(
-        `${status.loadedVoices.length}/10 voices sampled (${status.source})`,
-      );
+      text = `${status.loadedVoices.length}/10 voices sampled (${status.source})`;
     } else if (status.source.startsWith("upload-")) {
-      setSampleStatus("Uploaded pack ready — hit PLAY or a pad to load it");
+      text = "Uploaded pack ready — hit PLAY or a pad to load it";
+    } else if (status.source.startsWith("rt234-")) {
+      text = "Local samples ready — hit PLAY or a pad to load them";
     } else {
-      setSampleStatus(
-        "No local samples found — synth voices in use (see upload below)",
-      );
+      text = "No local samples found — synth voices in use (see upload below)";
     }
+    if (status.contextState !== "not started") {
+      text += ` · audio ${status.contextState}`;
+    }
+    setSampleStatus(text);
   }, []);
 
-  // Point the engine at the default local kit (falls back to synth
-  // per-voice when the sample folder isn't present, e.g. on Vercel).
+  // Probe for locally supplied samples. They only exist when running
+  // a local checkout with the (gitignored) samples folder populated;
+  // on the public deploy there are none, so the local kits aren't
+  // offered in the selector at all and synth is the default.
   useEffect(() => {
     if (sampleInitRef.current) return;
     sampleInitRef.current = true;
-    void getEngine().setSampleSource("rt234-a", localKitFiles("rt234-a"));
-  }, [getEngine]);
+    let cancelled = false;
+    void (async () => {
+      const kits: LocalKitId[] = [];
+      for (const kit of ["rt234-a", "rt234-b"] as const) {
+        try {
+          const res = await fetch(localSampleUrl(kit, "kick"), {
+            method: "HEAD",
+            cache: "no-store",
+          });
+          const contentType = res.headers.get("content-type") ?? "";
+          if (
+            res.ok &&
+            (contentType.startsWith("audio") ||
+              contentType.includes("octet-stream"))
+          ) {
+            kits.push(kit);
+          }
+        } catch {
+          // No local samples here — that's fine, synth is the default.
+        }
+      }
+      if (cancelled) return;
+      setAvailableLocalKits(kits);
+      if (kits.length > 0 && !uploadRestoredRef.current) {
+        const first = kits[0];
+        setSoundSource(first);
+        await getEngine().setSampleSource(first, localKitFiles(first));
+        if (!cancelled) refreshSampleStatus();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [getEngine, refreshSampleStatus]);
 
   // Restore a previously uploaded pack from IndexedDB, if any.
   useEffect(() => {
@@ -181,6 +224,7 @@ export default function DrumMachine() {
     void loadUploadedKits().then(async (kits) => {
       const counts = countUploadedVoices(kits);
       if (cancelled || counts.a + counts.b === 0) return;
+      uploadRestoredRef.current = true;
       setUploadedKits(kits);
       const source: SoundSourceId = counts.a > 0 ? "upload-a" : "upload-b";
       setSoundSource(source);
@@ -740,12 +784,16 @@ export default function DrumMachine() {
                     aria-label="Sound kit"
                   >
                     <option value="synth">Synth (built-in)</option>
-                    <option value="rt234-a">
-                      RT-234 Kit A (local samples)
-                    </option>
-                    <option value="rt234-b">
-                      RT-234 Kit B (local samples)
-                    </option>
+                    {availableLocalKits.includes("rt234-a") ? (
+                      <option value="rt234-a">
+                        RT-234 Kit A (local samples)
+                      </option>
+                    ) : null}
+                    {availableLocalKits.includes("rt234-b") ? (
+                      <option value="rt234-b">
+                        RT-234 Kit B (local samples)
+                      </option>
+                    ) : null}
                     {countUploadedVoices(uploadedKits).a > 0 ? (
                       <option value="upload-a">
                         Uploaded Kit A ({countUploadedVoices(uploadedKits).a}/10)
