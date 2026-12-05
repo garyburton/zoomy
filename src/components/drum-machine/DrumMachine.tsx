@@ -130,6 +130,11 @@ export default function DrumMachine() {
       engineRef.current = new ToneDrumEngine();
       engineRef.current.setBpm(bpm);
       engineRef.current.setVolume(volume);
+      // Download/parse Tone.js now (idle) so the first tap can call
+      // Tone.start() immediately inside the gesture handler, per
+      // Tone.js docs ("call Tone.start() inside a click listener
+      // and await its promise before scheduling").
+      engineRef.current.preload();
     }
     return engineRef.current;
   }, [bpm, volume]);

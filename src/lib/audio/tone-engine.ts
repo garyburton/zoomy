@@ -60,6 +60,40 @@ export class ToneDrumEngine implements DrumEngine {
   private stepCallback: ((step: number) => void) | null = null;
   private bpm = 120;
   private volume = 0.8;
+  private toneModulePromise: Promise<ToneModule> | null = null;
+  private visibilityHandler: (() => void) | null = null;
+
+  /**
+   * Warm up the Tone module (download/parse) ahead of the first
+   * user gesture, so a first pad/PLAY tap can call Tone.start()
+   * synchronously inside the gesture instead of after a network
+   * fetch — mobile browsers are picky about that window.
+   */
+  preload(): void {
+    if (this.tone || this.toneModulePromise) return;
+    this.toneModulePromise = import("tone").catch((error) => {
+      this.toneModulePromise = null;
+      throw error;
+    });
+    void this.toneModulePromise.catch(() => {});
+  }
+
+  /**
+   * Resume the context if mobile interruption suspended it, with a
+   * timeout: a hung resume() must never block all future audio
+   * (that was an intermittent "nothing works until refresh" mode).
+   */
+  private async resumeContext(): Promise<void> {
+    if (!this.tone || this.tone.getContext().state === "running") return;
+    try {
+      await Promise.race([
+        this.tone.start(),
+        new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+      ]);
+    } catch {
+      // Resume refused for now; the next gesture retries.
+    }
+  }
 
   async ensureStarted(): Promise<void> {
     if (this.tone) {
@@ -68,9 +102,7 @@ export class ToneDrumEngine implements DrumEngine {
       // suspended, everything schedules silently forever unless we
       // resume — Tone.start() is just context.resume(), so call it
       // again on every entry point.
-      if (this.tone.getContext().state !== "running") {
-        await this.tone.start();
-      }
+      await this.resumeContext();
       return;
     }
     if (!this.startPromise) {
@@ -86,11 +118,32 @@ export class ToneDrumEngine implements DrumEngine {
   }
 
   private async start(): Promise<void> {
-    const Tone = await import("tone");
+    if (!this.toneModulePromise) this.toneModulePromise = import("tone");
+    const Tone = await this.toneModulePromise;
     // Browsers require a user gesture before audio can run; callers
-    // invoke ensureStarted() from click/pointer handlers.
-    await Tone.start();
+    // invoke ensureStarted() from click/pointer handlers. Race the
+    // resume with a timeout and never let it reject the whole
+    // start: voices created on a suspended context still play once
+    // a later gesture resumes it.
+    try {
+      await Promise.race([
+        Tone.start(),
+        new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+      ]);
+    } catch {
+      // Not allowed to start this time; next gesture retries via
+      // resumeContext() in ensureStarted().
+    }
     this.tone = Tone;
+    this.visibilityHandler = () => {
+      if (
+        document.visibilityState === "visible" &&
+        this.tone?.getContext().state !== "running"
+      ) {
+        void this.resumeContext();
+      }
+    };
+    document.addEventListener("visibilitychange", this.visibilityHandler);
     // Master gain only — per-voice headroom (see createVoices) does
     // the anti-clipping work. (A compressor stage was tried and
     // removed: keep the signal path as short and boring as possible,
@@ -254,7 +307,13 @@ export class ToneDrumEngine implements DrumEngine {
   }
 
   triggerAt(voiceId: VoiceId, time: number, velocity = 0.9): void {
-    this.voices.get(voiceId)?.(time, velocity);
+    try {
+      this.voices.get(voiceId)?.(time, velocity);
+    } catch {
+      // A voice throwing (e.g. Tone timing assertions on a frozen
+      // mobile audio clock) must never kill the sequencer callback
+      // or the pad handler — skip this hit instead.
+    }
   }
 
   private activateSynthVoices(): void {
@@ -272,9 +331,7 @@ export class ToneDrumEngine implements DrumEngine {
     this.sampleSource = sourceId;
     this.pendingSampleFiles = files;
     if (!this.tone) return;
-    if (this.tone.getContext().state !== "running") {
-      await this.tone.start();
-    }
+    await this.resumeContext();
     if (sourceId === "synth") {
       this.sampleLoadGeneration += 1;
       this.activateSynthVoices();
@@ -421,6 +478,10 @@ export class ToneDrumEngine implements DrumEngine {
   }
 
   dispose(): void {
+    if (this.visibilityHandler) {
+      document.removeEventListener("visibilitychange", this.visibilityHandler);
+      this.visibilityHandler = null;
+    }
     this.tone?.getTransport().stop();
     this.sequence?.dispose();
     this.sequence = null;
