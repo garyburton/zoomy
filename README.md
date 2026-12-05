@@ -99,6 +99,8 @@ aren't supported by JSZip; extract those first and drop the folder.
   name; `+/−`/`◀ ▶` cursor pad (tempo ↑/↓, pattern prev/next);
   round TEMPO button = tap tempo; printed KIT/PROG category list
   (00-04 Rock … 70-126 User Kit, 00-11 Bass Program).
+- Sample-pack upload panel (browser-local extraction + IndexedDB)
+  and a SOUND KIT selector (synth / local RT-234 kits / uploads).
 - Pads in the hardware's two-row layout, numbered 0–9:
   top `1 Tom 1 · 3 Tom 2 · 5 Tom 3 · 7 Crash · 9 Ride`,
   bottom `0 Kick · 2 Snare · 4 Closed Hat · 6 Open Hat · 8 Extra 1`,
