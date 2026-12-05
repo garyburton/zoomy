@@ -2,7 +2,25 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ToneDrumEngine } from "@/lib/audio/tone-engine";
-import type { VoiceId } from "@/lib/audio/types";
+import type {
+  SampleFiles,
+  SoundSourceId,
+  VoiceId,
+} from "@/lib/audio/types";
+import {
+  countUploadedVoices,
+  emptyUploadedKits,
+  localKitFiles,
+  type UploadedKits,
+} from "@/lib/samples";
+import {
+  clearUploadedKits,
+  entriesFromDataTransfer,
+  entriesFromFiles,
+  loadUploadedKits,
+  processUpload,
+  saveUploadedKits,
+} from "@/lib/sample-upload";
 import {
   PRESETS,
   STEP_COUNT,
@@ -79,11 +97,25 @@ export default function DrumMachine() {
   const [currentStep, setCurrentStep] = useState(-1);
   const [activeVoice, setActiveVoice] = useState<VoiceId | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [soundSource, setSoundSource] = useState<SoundSourceId>("rt234-a");
+  const [uploadedKits, setUploadedKits] =
+    useState<UploadedKits>(emptyUploadedKits);
+  const [sampleStatus, setSampleStatus] = useState<string | null>(null);
+  const [archivePassword, setArchivePassword] = useState("");
+  const [uploadBusy, setUploadBusy] = useState(false);
+  const [uploadMessage, setUploadMessage] = useState<{
+    kind: "success" | "error";
+    text: string;
+  } | null>(null);
+  const [isDragOver, setIsDragOver] = useState(false);
 
   const engineRef = useRef<ToneDrumEngine | null>(null);
   const patternRef = useRef(pattern);
   const flashTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tapTimesRef = useRef<number[]>([]);
+  const sampleInitRef = useRef(false);
+  const archiveInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     patternRef.current = pattern;
@@ -97,6 +129,68 @@ export default function DrumMachine() {
     }
     return engineRef.current;
   }, [bpm, volume]);
+
+  const filesForSource = useCallback(
+    (
+      source: SoundSourceId,
+      kits: UploadedKits,
+    ): SampleFiles => {
+      switch (source) {
+        case "synth":
+          return {};
+        case "rt234-a":
+          return localKitFiles("rt234-a");
+        case "rt234-b":
+          return localKitFiles("rt234-b");
+        case "upload-a":
+          return kits.a;
+        case "upload-b":
+          return kits.b;
+      }
+    },
+    [],
+  );
+
+  const refreshSampleStatus = useCallback(() => {
+    const status = engineRef.current?.getSampleStatus();
+    if (!status) return;
+    if (status.source === "synth") {
+      setSampleStatus("Synth voices (built-in)");
+    } else if (status.loadedVoices.length > 0) {
+      setSampleStatus(
+        `${status.loadedVoices.length}/10 voices sampled (${status.source})`,
+      );
+    } else {
+      setSampleStatus(
+        "No local samples found — synth voices in use (see upload below)",
+      );
+    }
+  }, []);
+
+  // Point the engine at the default local kit (falls back to synth
+  // per-voice when the sample folder isn't present, e.g. on Vercel).
+  useEffect(() => {
+    if (sampleInitRef.current) return;
+    sampleInitRef.current = true;
+    void getEngine().setSampleSource("rt234-a", localKitFiles("rt234-a"));
+  }, [getEngine]);
+
+  // Restore a previously uploaded pack from IndexedDB, if any.
+  useEffect(() => {
+    let cancelled = false;
+    void loadUploadedKits().then(async (kits) => {
+      const counts = countUploadedVoices(kits);
+      if (cancelled || counts.a + counts.b === 0) return;
+      setUploadedKits(kits);
+      const source: SoundSourceId = counts.a > 0 ? "upload-a" : "upload-b";
+      setSoundSource(source);
+      await getEngine().setSampleSource(source, filesForSource(source, kits));
+      if (!cancelled) refreshSampleStatus();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [filesForSource, getEngine, refreshSampleStatus]);
 
   useEffect(() => {
     const engine = engineRef.current;
@@ -119,6 +213,7 @@ export default function DrumMachine() {
       try {
         setError(null);
         await getEngine().trigger(voiceId, 0.95);
+        refreshSampleStatus();
       } catch (cause) {
         setError(
           cause instanceof Error
@@ -127,7 +222,7 @@ export default function DrumMachine() {
         );
       }
     },
-    [flashVoice, getEngine],
+    [flashVoice, getEngine, refreshSampleStatus],
   );
 
   // Keyboard pads: digit keys 0–9 match the hardware pad numbers.
@@ -151,6 +246,7 @@ export default function DrumMachine() {
         (step) => setCurrentStep(step),
       );
       setIsPlaying(true);
+      refreshSampleStatus();
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -160,7 +256,7 @@ export default function DrumMachine() {
     } finally {
       setIsStarting(false);
     }
-  }, [getEngine, isPlaying, isStarting]);
+  }, [getEngine, isPlaying, isStarting, refreshSampleStatus]);
 
   const stopPlayback = useCallback(() => {
     engineRef.current?.stopSequencer();
@@ -178,6 +274,70 @@ export default function DrumMachine() {
     setVolume(nextVolume);
     engineRef.current?.setVolume(nextVolume);
   };
+
+  const handleSoundSourceChange = useCallback(
+    async (source: SoundSourceId) => {
+      setSoundSource(source);
+      try {
+        await getEngine().setSampleSource(
+          source,
+          filesForSource(source, uploadedKits),
+        );
+        refreshSampleStatus();
+      } catch {
+        refreshSampleStatus();
+      }
+    },
+    [filesForSource, getEngine, refreshSampleStatus, uploadedKits],
+  );
+
+  const handleUpload = useCallback(
+    async (files: File[], entries: ReturnType<typeof entriesFromFiles>) => {
+      if (files.length === 0 && entries.length === 0) return;
+      setUploadBusy(true);
+      setUploadMessage(null);
+      try {
+        const result = await processUpload(files, entries, archivePassword);
+        const counts = countUploadedVoices(result.kits);
+        if (counts.a + counts.b === 0) {
+          throw new Error(
+            "No recognizable Kit A / Kit B drum WAVs found in that upload. Drop the sample-pack .rar/.zip, its extracted folder, or loose WAVs named like Kick.wav / Snare.wav / Chh.wav…",
+          );
+        }
+        setUploadedKits(result.kits);
+        void saveUploadedKits(result.kits).catch(() => {
+          // Persistence is best-effort (e.g. private browsing).
+        });
+        const source: SoundSourceId = counts.a > 0 ? "upload-a" : "upload-b";
+        setSoundSource(source);
+        await getEngine().setSampleSource(source, filesForSource(source, result.kits));
+        refreshSampleStatus();
+        setUploadMessage({
+          kind: "success",
+          text: `Sample pack loaded: ${counts.a} voices in Kit A, ${counts.b} in Kit B — mapped to the pads and kept only in this browser. Hit a pad to hear them.`,
+        });
+      } catch (cause) {
+        setUploadMessage({
+          kind: "error",
+          text:
+            cause instanceof Error
+              ? cause.message
+              : "That upload could not be processed.",
+        });
+      } finally {
+        setUploadBusy(false);
+        setIsDragOver(false);
+      }
+    },
+    [archivePassword, filesForSource, getEngine, refreshSampleStatus],
+  );
+
+  const handleRemoveUpload = useCallback(async () => {
+    setUploadedKits(emptyUploadedKits());
+    void clearUploadedKits().catch(() => {});
+    setUploadMessage(null);
+    await handleSoundSourceChange("synth");
+  }, [handleSoundSourceChange]);
 
   /** TEMPO button on the hardware: tap a tempo here. */
   const handleTapTempo = () => {
@@ -271,7 +431,7 @@ export default function DrumMachine() {
                 </p>
                 <p className="mt-0.5 text-xs text-neutral-400">
                   Web recreation of the Zoom RhythmTrak RT-223 · scaffold
-                  build, synthesized voices
+                  build
                 </p>
               </div>
             </div>
@@ -558,6 +718,37 @@ export default function DrumMachine() {
                     aria-label="Master volume"
                   />
                 </label>
+                <label className="flex items-center gap-2 text-xs text-neutral-300">
+                  SOUND KIT
+                  <select
+                    value={soundSource}
+                    onChange={(event) =>
+                      void handleSoundSourceChange(
+                        event.target.value as SoundSourceId,
+                      )
+                    }
+                    className="rounded-md border border-neutral-700 bg-neutral-800 px-2 py-1.5 text-sm text-neutral-100"
+                    aria-label="Sound kit"
+                  >
+                    <option value="synth">Synth (built-in)</option>
+                    <option value="rt234-a">
+                      RT-234 Kit A (local samples)
+                    </option>
+                    <option value="rt234-b">
+                      RT-234 Kit B (local samples)
+                    </option>
+                    {countUploadedVoices(uploadedKits).a > 0 ? (
+                      <option value="upload-a">
+                        Uploaded Kit A ({countUploadedVoices(uploadedKits).a}/10)
+                      </option>
+                    ) : null}
+                    {countUploadedVoices(uploadedKits).b > 0 ? (
+                      <option value="upload-b">
+                        Uploaded Kit B ({countUploadedVoices(uploadedKits).b}/10)
+                      </option>
+                    ) : null}
+                  </select>
+                </label>
               </div>
             </div>
 
@@ -569,6 +760,134 @@ export default function DrumMachine() {
                 {error}
               </p>
             ) : null}
+
+            {/* Sample-pack upload (browser-local only) */}
+            <div
+              onDragOver={(event) => {
+                event.preventDefault();
+                setIsDragOver(true);
+              }}
+              onDragLeave={() => setIsDragOver(false)}
+              onDrop={(event) => {
+                event.preventDefault();
+                setIsDragOver(false);
+                void (async () => {
+                  const entries = await entriesFromDataTransfer(
+                    event.dataTransfer,
+                  );
+                  if (
+                    entries.length === 1 &&
+                    /\.(rar|zip)$/i.test(entries[0].path)
+                  ) {
+                    await handleUpload([entries[0].blob as File], entries);
+                  } else {
+                    await handleUpload([], entries);
+                  }
+                })();
+              }}
+              className={`mt-4 rounded-2xl border border-dashed px-4 py-4 transition ${
+                isDragOver
+                  ? "border-amber-300 bg-amber-400/10"
+                  : "border-neutral-700 bg-neutral-950/50"
+              }`}
+            >
+              <input
+                ref={archiveInputRef}
+                type="file"
+                accept=".rar,.zip,.wav,.mp3,.ogg,.flac,.aif,.aiff,audio/*"
+                className="hidden"
+                aria-label="Upload a sample pack archive or audio files"
+                onChange={(event) => {
+                  const files = Array.from(event.target.files ?? []);
+                  void handleUpload(files, entriesFromFiles(files));
+                  event.target.value = "";
+                }}
+              />
+              <input
+                ref={folderInputRef}
+                type="file"
+                webkitdirectory=""
+                multiple
+                accept=".wav,.mp3,.ogg,.flac,.aif,.aiff,audio/*"
+                className="hidden"
+                aria-label="Upload an extracted sample folder"
+                onChange={(event) => {
+                  const files = Array.from(event.target.files ?? []);
+                  void handleUpload(files, entriesFromFiles(files));
+                  event.target.value = "";
+                }}
+              />
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
+                <div>
+                  <p className="text-xs font-black tracking-[0.25em] text-neutral-200">
+                    SAMPLE PACK UPLOAD
+                  </p>
+                  <p className="mt-1 max-w-xl text-xs leading-relaxed text-neutral-400">
+                    Drop a Zoom sample pack (.rar/.zip) or its extracted
+                    folder here and it maps itself onto the pads. Files
+                    stay in this browser only — nothing is sent to a
+                    server.
+                  </p>
+                </div>
+                <div className="ml-auto flex flex-wrap items-center gap-2">
+                  <input
+                    type="password"
+                    value={archivePassword}
+                    onChange={(event) =>
+                      setArchivePassword(event.target.value)
+                    }
+                    placeholder="Archive password if needed"
+                    autoComplete="off"
+                    aria-label="Archive password, if the pack has one"
+                    className="w-48 rounded-md border border-neutral-700 bg-neutral-800 px-2.5 py-1.5 text-sm text-neutral-100 placeholder:text-neutral-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadBusy}
+                    onClick={() => archiveInputRef.current?.click()}
+                    className="rounded-full border border-neutral-600 bg-neutral-100 px-4 py-1.5 text-sm font-bold text-neutral-900 transition hover:bg-white disabled:opacity-60"
+                  >
+                    {uploadBusy ? "Working…" : "Upload pack…"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={uploadBusy}
+                    onClick={() => folderInputRef.current?.click()}
+                    className="rounded-full border border-neutral-700 bg-neutral-800 px-4 py-1.5 text-sm font-medium text-neutral-200 transition hover:border-amber-400/60 disabled:opacity-60"
+                  >
+                    Upload folder…
+                  </button>
+                  {countUploadedVoices(uploadedKits).a +
+                    countUploadedVoices(uploadedKits).b >
+                  0 ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleRemoveUpload()}
+                      className="rounded-full border border-neutral-700 bg-neutral-800 px-4 py-1.5 text-sm font-medium text-neutral-300 transition hover:border-rose-400/60 hover:text-rose-200"
+                    >
+                      Remove uploaded pack
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+              {sampleStatus ? (
+                <p className="mt-2 font-mono text-[11px] text-amber-200/70">
+                  {sampleStatus}
+                </p>
+              ) : null}
+              {uploadMessage ? (
+                <p
+                  role="status"
+                  className={`mt-3 rounded-xl border px-4 py-3 text-sm ${
+                    uploadMessage.kind === "success"
+                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-200"
+                      : "border-rose-500/40 bg-rose-500/10 text-rose-200"
+                  }`}
+                >
+                  {uploadMessage.text}
+                </p>
+              ) : null}
+            </div>
 
             {/* Pads — hardware two-row layout, BANK … FUNCTION ends, REPEAT/STEP */}
             <div className="mt-6 rounded-3xl border border-black/60 bg-black/40 p-3 shadow-[inset_0_2px_18px_rgba(0,0,0,0.7)] sm:p-5">
@@ -704,12 +1023,13 @@ export default function DrumMachine() {
 
             <p className="mt-5 text-center text-sm leading-relaxed text-neutral-500">
               Hit the pads (keys 0–9), tap TEMPO or use +/−, click steps to
-              build a pattern, then PLAY. Voices are synthesized with
-              Tone.js for now — the onboard RT-223 samples will replace
-              them pad-by-pad (0–9) when the sample pack arrives. BANK
-              cycles patterns and FUNCTION randomizes, as web
-              adaptations; on the hardware those pads carry the
-              shift-functions printed under each pad label.
+              build a pattern, then PLAY. Sound kits: built-in Tone.js
+              synths, locally supplied RT-234 samples (a close proxy
+              kit — not the RT-223 factory sounds), or a pack you
+              upload above. BANK cycles patterns and FUNCTION
+              randomizes, as web adaptations; on the hardware those
+              pads carry the shift-functions printed under each pad
+              label.
             </p>
           </div>
         </section>

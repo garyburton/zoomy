@@ -39,3 +39,7 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Locally supplied sample packs (KB6 licence: personal use only —
+# never commit or distribute these; see README)
+public/samples/

@@ -29,6 +29,29 @@ export type VoiceId = (typeof VOICE_IDS)[number];
 
 export type Pattern = Record<VoiceId, boolean[]>;
 
+/**
+ * Where the current voices come from:
+ * - "synth": built-in synthesized voices only
+ * - "rt234-a" / "rt234-b": a locally supplied RT-234 kit served from
+ *   `/samples/rt-234/...` (gitignored; absent on the public deploy,
+ *   where those voices fall back to synth)
+ * - "upload-a" / "upload-b": a pack the user uploaded in their
+ *   browser (kept in IndexedDB on their machine, never sent anywhere)
+ */
+export type SoundSourceId =
+  | "synth"
+  | "rt234-a"
+  | "rt234-b"
+  | "upload-a"
+  | "upload-b";
+
+export type SampleFiles = Partial<Record<VoiceId, string | Blob>>;
+
+export interface SampleStatus {
+  source: SoundSourceId;
+  loadedVoices: VoiceId[];
+}
+
 export interface DrumEngine {
   /**
    * Start/resume the underlying AudioContext. Must be called from a
@@ -47,6 +70,20 @@ export interface DrumEngine {
 
   /** Master volume, normalized 0..1 (0 = silent). */
   setVolume(normalized: number): void;
+
+  /**
+   * Load sampled voices for `sourceId` (URLs and/or Blobs keyed by
+   * voice). Voices that fail to load keep their synth fallback, so
+   * this is always safe to call — e.g. on a deploy where the local
+   * sample folder doesn't exist. Before the audio context starts,
+   * the files are remembered and loaded on `ensureStarted()`.
+   */
+  setSampleSource(
+    sourceId: SoundSourceId,
+    files: SampleFiles,
+  ): Promise<void>;
+
+  getSampleStatus(): SampleStatus;
 
   /**
    * Start the 16-step sequencer loop. `getPattern` is read on every

@@ -1,9 +1,25 @@
-import type { DrumEngine, Pattern, VoiceId } from "./types";
+import type {
+  DrumEngine,
+  Pattern,
+  SampleFiles,
+  SampleStatus,
+  SoundSourceId,
+  VoiceId,
+} from "./types";
 import { VOICE_IDS } from "./types";
 
 type ToneModule = typeof import("tone");
 /** Minimal structural type for the step sequence (only dispose is used). */
 interface ToneSequence {
+  dispose(): unknown;
+}
+
+/** Minimal structural type for a Tone Player used for samples. */
+interface TonePlayerLike {
+  load(url: string): Promise<unknown>;
+  restart(time?: number): unknown;
+  readonly loaded: boolean;
+  readonly volume: { value: number };
   dispose(): unknown;
 }
 
@@ -24,12 +40,18 @@ interface VoiceTrigger {
  * (MembraneSynth = kick/toms, NoiseSynth = snare,
  * MetalSynth = hats/crash). Raw Web Audio would mean hand-rolling a
  * lookahead scheduler and every voice's DSP. The DrumEngine interface
- * keeps the door open to replace voices with RT-223 samples later.
+ * keeps the door open to replace voices with samples — see
+ * `setSampleSource` and `src/lib/samples.ts`.
  */
 export class ToneDrumEngine implements DrumEngine {
   private tone: ToneModule | null = null;
   private startPromise: Promise<void> | null = null;
   private voices = new Map<VoiceId, VoiceTrigger>();
+  private synthVoices = new Map<VoiceId, VoiceTrigger>();
+  private players = new Map<string, TonePlayerLike>();
+  private sampleSource: SoundSourceId = "rt234-a";
+  private pendingSampleFiles: SampleFiles = {};
+  private loadedSampleVoices: VoiceId[] = [];
   private disposables: Array<{ dispose(): unknown }> = [];
   private sequence: ToneSequence | null = null;
   private patternGetter: (() => Pattern) | null = null;
@@ -58,8 +80,12 @@ export class ToneDrumEngine implements DrumEngine {
     await Tone.start();
     this.tone = Tone;
     this.createVoices(Tone);
+    this.activateSynthVoices();
     Tone.getTransport().bpm.value = this.bpm;
     this.applyVolume(Tone);
+    if (this.sampleSource !== "synth") {
+      await this.applySampleFiles(this.sampleSource, this.pendingSampleFiles);
+    }
   }
 
   private createVoices(Tone: ToneModule): void {
@@ -70,7 +96,7 @@ export class ToneDrumEngine implements DrumEngine {
       envelope: { attack: 0.001, decay: 0.38, sustain: 0.01, release: 0.4 },
     }).toDestination();
     this.disposables.push(kick);
-    this.voices.set("kick", (time, velocity) => {
+    this.synthVoices.set("kick", (time, velocity) => {
       kick.triggerAttackRelease("C1", "8n", time, velocity);
     });
 
@@ -80,7 +106,7 @@ export class ToneDrumEngine implements DrumEngine {
       envelope: { attack: 0.001, decay: 0.17, sustain: 0, release: 0.08 },
     }).connect(snareFilter);
     this.disposables.push(snareFilter, snare);
-    this.voices.set("snare", (time, velocity) => {
+    this.synthVoices.set("snare", (time, velocity) => {
       snare.triggerAttackRelease("16n", time, velocity);
     });
 
@@ -92,7 +118,7 @@ export class ToneDrumEngine implements DrumEngine {
       volume: -16,
     }).toDestination();
     this.disposables.push(closedHat);
-    this.voices.set("closedHat", (time, velocity) => {
+    this.synthVoices.set("closedHat", (time, velocity) => {
       closedHat.triggerAttackRelease("G5", "32n", time, velocity);
     });
 
@@ -104,7 +130,7 @@ export class ToneDrumEngine implements DrumEngine {
       volume: -16,
     }).toDestination();
     this.disposables.push(openHat);
-    this.voices.set("openHat", (time, velocity) => {
+    this.synthVoices.set("openHat", (time, velocity) => {
       openHat.triggerAttackRelease("G5", "8n", time, velocity);
     });
 
@@ -115,7 +141,7 @@ export class ToneDrumEngine implements DrumEngine {
       envelope: { attack: 0.001, decay: 0.32, sustain: 0.01, release: 0.35 },
     }).toDestination();
     this.disposables.push(tom1);
-    this.voices.set("tom1", (time, velocity) => {
+    this.synthVoices.set("tom1", (time, velocity) => {
       tom1.triggerAttackRelease("D2", "8n", time, velocity);
     });
 
@@ -126,7 +152,7 @@ export class ToneDrumEngine implements DrumEngine {
       envelope: { attack: 0.001, decay: 0.36, sustain: 0.01, release: 0.38 },
     }).toDestination();
     this.disposables.push(tom2);
-    this.voices.set("tom2", (time, velocity) => {
+    this.synthVoices.set("tom2", (time, velocity) => {
       tom2.triggerAttackRelease("B1", "8n", time, velocity);
     });
 
@@ -137,7 +163,7 @@ export class ToneDrumEngine implements DrumEngine {
       envelope: { attack: 0.001, decay: 0.4, sustain: 0.01, release: 0.4 },
     }).toDestination();
     this.disposables.push(tom3);
-    this.voices.set("tom3", (time, velocity) => {
+    this.synthVoices.set("tom3", (time, velocity) => {
       tom3.triggerAttackRelease("G1", "8n", time, velocity);
     });
 
@@ -149,7 +175,7 @@ export class ToneDrumEngine implements DrumEngine {
       volume: -13,
     }).toDestination();
     this.disposables.push(crash);
-    this.voices.set("crash", (time, velocity) => {
+    this.synthVoices.set("crash", (time, velocity) => {
       crash.triggerAttackRelease("G5", "4n", time, velocity);
     });
 
@@ -161,7 +187,7 @@ export class ToneDrumEngine implements DrumEngine {
       volume: -19,
     }).toDestination();
     this.disposables.push(ride);
-    this.voices.set("ride", (time, velocity) => {
+    this.synthVoices.set("ride", (time, velocity) => {
       ride.triggerAttackRelease("G5", "8n", time, velocity);
     });
 
@@ -174,7 +200,7 @@ export class ToneDrumEngine implements DrumEngine {
       volume: -14,
     }).toDestination();
     this.disposables.push(extra1);
-    this.voices.set("extra1", (time, velocity) => {
+    this.synthVoices.set("extra1", (time, velocity) => {
       extra1.triggerAttackRelease("A5", "16n", time, velocity);
     });
   }
@@ -187,6 +213,82 @@ export class ToneDrumEngine implements DrumEngine {
 
   triggerAt(voiceId: VoiceId, time: number, velocity = 0.9): void {
     this.voices.get(voiceId)?.(time, velocity);
+  }
+
+  private activateSynthVoices(): void {
+    this.voices.clear();
+    for (const [voiceId, trigger] of this.synthVoices) {
+      this.voices.set(voiceId, trigger);
+    }
+    this.loadedSampleVoices = [];
+  }
+
+  async setSampleSource(
+    sourceId: SoundSourceId,
+    files: SampleFiles,
+  ): Promise<void> {
+    this.sampleSource = sourceId;
+    this.pendingSampleFiles = files;
+    if (!this.tone) return;
+    if (sourceId === "synth") {
+      this.activateSynthVoices();
+      return;
+    }
+    await this.applySampleFiles(sourceId, files);
+  }
+
+  getSampleStatus(): SampleStatus {
+    return {
+      source: this.sampleSource,
+      loadedVoices: [...this.loadedSampleVoices],
+    };
+  }
+
+  private async applySampleFiles(
+    sourceId: SoundSourceId,
+    files: SampleFiles,
+  ): Promise<void> {
+    if (!this.tone) return;
+    // Start from synths, then override each voice whose sample loads.
+    this.activateSynthVoices();
+    const Tone = this.tone;
+    const results = await Promise.all(
+      VOICE_IDS.map(async (voiceId) => {
+        const source = files[voiceId];
+        if (!source) return false;
+        const url =
+          typeof source === "string" ? source : URL.createObjectURL(source);
+        try {
+          const player = this.getOrCreatePlayer(Tone, `${sourceId}:${voiceId}`);
+          await player.load(url);
+          if (!player.loaded) return false;
+          this.voices.set(voiceId, (time) => {
+            player.restart(time);
+          });
+          return true;
+        } catch {
+          return false;
+        } finally {
+          if (typeof source !== "string") URL.revokeObjectURL(url);
+        }
+      }),
+    );
+    this.loadedSampleVoices = VOICE_IDS.filter(
+      (voiceId, index) => results[index],
+    );
+  }
+
+  private getOrCreatePlayer(
+    Tone: ToneModule,
+    cacheKey: string,
+  ): TonePlayerLike {
+    const existing = this.players.get(cacheKey);
+    if (existing) return existing;
+    const player = new Tone.Player().toDestination() as TonePlayerLike;
+    player.volume.value = -6;
+    this.players.set(cacheKey, player);
+    this.disposables.push(player);
+    return player;
   }
 
   setBpm(bpm: number): void {
@@ -253,6 +355,9 @@ export class ToneDrumEngine implements DrumEngine {
     for (const disposable of this.disposables) disposable.dispose();
     this.disposables = [];
     this.voices.clear();
+    this.synthVoices.clear();
+    this.players.clear();
+    this.loadedSampleVoices = [];
     this.patternGetter = null;
     this.stepCallback = null;
   }

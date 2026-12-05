@@ -16,6 +16,7 @@ Hardware reference used for the styling:
 | React / React DOM | 19.3.1 | |
 | Tailwind CSS | 4.3.5 | Via `@tailwindcss/turbopack` loader in `next.config.ts`, `@import "tailwindcss"` in `globals.css` |
 | Tone.js | 15.1.22 | Audio engine (see below) |
+| JSZip / node-unrar-js | 3.10.2 / 2.0.2 | In-browser sample-pack extraction (lazy-loaded on upload) |
 | TypeScript | 6.0.3 | **Latest compatible** — see note below |
 | ESLint | 10.16.0 | `eslint-config-next` 16.5.0 |
 
@@ -55,9 +56,39 @@ Voices are synthesized with Tone.js rather than raw Web Audio:
 
 Everything goes through the `DrumEngine` interface
 (`src/lib/audio/types.ts`), keyed by the hardware's pad numbers
-0–9. **When the RT-223 onboard sample pack is available, sampled
-voices (Tone `Sampler`/`Player`) replace the synths behind that
-same interface** — UI and sequencer unchanged.
+0–9. Sampled voices (Tone `Player`) layer over the synths behind
+that same interface — any voice whose sample is missing or fails
+to load keeps its synth fallback.
+
+### Sound kits
+
+The **SOUND KIT** selector chooses where voices come from:
+
+- **Synth (built-in)** — Tone.js synth voices only.
+- **RT-234 Kit A / Kit B (local samples)** — KB6's Zoom RT-234 pack
+  (a close sibling machine to the RT-223; **not** the RT-223 factory
+  sounds). Files live in `public/samples/rt-234/{Kit A,Kit B}/`,
+  which is **gitignored**: KB6's licence allows personal,
+  non-commercial music-making but forbids distributing the samples
+  in software, so they are never committed or deployed. On the
+  public Vercel deploy this folder doesn't exist and those voices
+  fall back to synth.
+- **Uploaded Kit A / Kit B** — a pack you upload in the browser
+  (see below).
+
+### Uploading a sample pack
+
+The **SAMPLE PACK UPLOAD** panel accepts a `.rar` or `.zip` archive,
+an extracted folder, loose WAVs, or a drag-and-drop of any of those.
+Optional archive password is held in memory only for extraction.
+Extraction runs entirely in the browser (JSZip for ZIP,
+node-unrar-js for RAR — the WASM binary is served from
+`public/unrar.wasm`, MIT-licensed, see `public/unrar-license.txt`;
+refresh it from `node_modules/node-unrar-js/esm/js/unrar.wasm` when
+upgrading that package). Files are matched onto pads by kit
+folder/filename (`src/lib/samples.ts`) and stored in IndexedDB on
+your machine only — nothing is uploaded to a server. Encrypted ZIPs
+aren't supported by JSZip; extract those first and drop the folder.
 
 ## How the UI maps to the hardware
 
@@ -88,17 +119,24 @@ src/
     drum-machine/ DrumMachine.tsx — hardware-style UI (Client Component)
   lib/
     patterns.ts   voices (hardware pad numbers), starter presets, randomize
+    samples.ts    kit definitions + uploaded-file → pad matching
+    sample-upload.ts  ZIP/RAR/folder ingestion + IndexedDB storage
     audio/
       types.ts    DrumEngine interface + VoiceId (pad-numbered)
-      tone-engine.ts  Tone.js implementation (dynamic import, no SSR)
+      tone-engine.ts  Tone.js synths + sampled voices (dynamic import, no SSR)
+public/
+  unrar.wasm      node-unrar-js WASM binary (MIT, see unrar-license.txt)
+  samples/        LOCAL ONLY (gitignored): your own sample packs go here
 ```
 
 ## Status / next steps
 
 - [x] Scaffold: latest Next/Tailwind/TypeScript, Tone engine, playable
       pads + step sequencer + starter patterns, hardware-based styling
-- [ ] Drop in the RT-223 sample pack: map samples to pads 0–9
-      (and the remaining Extra pads) via Tone `Sampler`
+- [x] Sampled kits: RT-234 Kit A/B locally (gitignored folder) and
+      browser uploads (.rar/.zip/folder → IndexedDB), synth fallback
+- [ ] Genuine RT-223 samples if a licence-clean source turns up:
+      map onto pads 0–9 (incl. the remaining Extra pads)
 - [ ] Kits by KIT/PROG category (Rock, R&B, Funk, Hip Hop, …) and the
       12 bass sounds / Bass Program
 - [ ] DSP stage: COMP EQ + REVERB effect buttons (Tone FX bus),
