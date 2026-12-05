@@ -28,8 +28,11 @@ body {
   overflow-x: clip;
 }
 
-/* Kill double-tap zoom + tap delay on controls (felt like a
-   "zoom glitch" on the first PLAY tap). */
+/* Kill double-tap zoom + tap delay (felt like a "zoom glitch"
+   on the first PLAY tap). */
+html {
+  touch-action: manipulation;
+}
 button,
 a,
 label,

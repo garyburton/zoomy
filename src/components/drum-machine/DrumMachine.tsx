@@ -486,7 +486,9 @@ export default function DrumMachine() {
               <div className="w-full max-w-sm flex-1 rounded-xl border-4 border-black bg-gradient-to-br from-amber-100 via-amber-300 to-amber-500 px-4 py-3 text-amber-950 shadow-[inset_0_2px_14px_rgba(120,53,15,0.45)]">
                 <div className="flex justify-between text-[9px] font-bold tracking-[0.3em]">
                   <span>MEASURE</span>
-                  <span>BEAT {currentBeat || "—"}</span>
+                  <span className="inline-block min-w-16 text-right">
+                    BEAT {currentBeat || "—"}
+                  </span>
                 </div>
                 <div className="mt-1 flex items-baseline justify-between gap-3 font-mono">
                   <span className="text-2xl font-bold tracking-widest text-amber-900/70 sm:text-3xl">
@@ -503,9 +505,11 @@ export default function DrumMachine() {
                   <span>
                     BANK <span className="bg-amber-950 px-1 text-amber-300">1</span>
                   </span>
-                  <span className="max-w-44 truncate text-right" title={patternName}>
+                  <span
+                    className="min-w-0 max-w-44 truncate text-right"
+                    title={patternName}
+                  >
                     {patternName}
-                    {isStarting ? " · starting…" : ""}
                   </span>
                 </div>
                 <div className="mt-2 flex gap-1" aria-hidden="true">
@@ -654,7 +658,10 @@ export default function DrumMachine() {
                   <button
                     type="button"
                     aria-label="Stop"
-                    onClick={stopPlayback}
+                    onClick={(event) => {
+                      event.currentTarget.blur();
+                      stopPlayback();
+                    }}
                     className="flex h-9 w-9 items-center justify-center rounded-full border border-neutral-500 bg-neutral-100 text-[10px] text-neutral-900 shadow-[0_3px_0_rgba(0,0,0,0.5)] transition hover:bg-white active:translate-y-0.5"
                   >
                     ■
@@ -669,12 +676,12 @@ export default function DrumMachine() {
                     aria-label={isPlaying ? "Playing" : "Play"}
                     aria-pressed={isPlaying}
                     disabled={isStarting}
-                    onClick={() =>
-                      void (isPlaying ? stopPlayback() : startPlayback())
-                    }
+                    onClick={(event) => {
+                      // Avoid focus-driven scroll jumps on mobile.
+                      event.currentTarget.blur();
+                      void (isPlaying ? stopPlayback() : startPlayback());
+                    }}
                     className={`flex h-9 w-9 items-center justify-center rounded-full border text-[10px] shadow-[0_3px_0_rgba(0,0,0,0.5)] transition active:translate-y-0.5 disabled:opacity-60 ${
-                      isStarting ? "animate-pulse" : ""
-                    } ${
                       isPlaying
                         ? "border-red-300 bg-red-50 text-red-600 shadow-[0_0_16px_rgba(239,68,68,0.55)]"
                         : "border-neutral-500 bg-neutral-100 text-neutral-900 hover:bg-white"
@@ -951,7 +958,11 @@ export default function DrumMachine() {
 
             {/* Pads — hardware two-row layout, BANK … FUNCTION ends, REPEAT/STEP */}
             <div className="mt-6 rounded-3xl border border-black/60 bg-black/40 p-3 shadow-[inset_0_2px_18px_rgba(0,0,0,0.7)] sm:p-5">
-              <div className="space-y-3">
+              {/* Horizontal scroll on narrow screens so pads keep a
+                  usable tap size instead of squeezing (like the
+                  sequencer grid below). */}
+              <div className="overflow-x-auto pb-1">
+              <div className="min-w-[620px] space-y-3">
                 {PAD_ROWS.map((row, rowIndex) => (
                   <div key={rowIndex} className="flex items-stretch gap-2 sm:gap-3">
                     {rowIndex === 0 ? (
@@ -972,7 +983,10 @@ export default function DrumMachine() {
                         <button
                           key={voiceId}
                           type="button"
-                          onPointerDown={() => void triggerPad(voiceId)}
+                          onPointerDown={(event) => {
+                            event.currentTarget.blur();
+                            void triggerPad(voiceId);
+                          }}
                           aria-label={`Play ${voice.label} pad (key ${voice.padNumber})`}
                           className={`flex flex-1 items-center gap-2 rounded-2xl border px-3 py-3 text-left shadow-[0_5px_0_rgba(0,0,0,0.5),inset_0_1px_0_rgba(255,255,255,0.7)] transition sm:px-4 ${
                             isActive
@@ -1007,6 +1021,7 @@ export default function DrumMachine() {
                     ) : null}
                   </div>
                 ))}
+              </div>
               </div>
 
               <button

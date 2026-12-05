@@ -52,6 +52,7 @@ export class ToneDrumEngine implements DrumEngine {
   private players = new Map<string, TonePlayerLike>();
   private sampleSource: SoundSourceId = "rt234-a";
   private pendingSampleFiles: SampleFiles = {};
+  private sampleLoadGeneration = 0;
   private loadedSampleVoices: VoiceId[] = [];
   private disposables: Array<{ dispose(): unknown }> = [];
   private sequence: ToneSequence | null = null;
@@ -103,15 +104,16 @@ export class ToneDrumEngine implements DrumEngine {
     Tone.getTransport().bpm.value = this.bpm;
     this.applyVolume(Tone);
     if (this.sampleSource !== "synth") {
-      try {
-        await this.applySampleFiles(this.sampleSource, this.pendingSampleFiles);
-      } catch {
-        // Sample loading must never take the synth voices down with
-        // it — applySampleFiles already falls back per voice, this
-        // is belt-and-braces for anything unexpected (e.g. blob URLs
-        // on mobile browsers).
+      // Load samples in the background: awaiting ten decodes here
+      // froze the UI on the first PLAY/pad tap (especially on
+      // phones). Synth voices play immediately and are replaced
+      // per-voice as each sample finishes loading.
+      void this.applySampleFiles(
+        this.sampleSource,
+        this.pendingSampleFiles,
+      ).catch(() => {
         this.activateSynthVoices();
-      }
+      });
     }
   }
 
@@ -274,6 +276,7 @@ export class ToneDrumEngine implements DrumEngine {
       await this.tone.start();
     }
     if (sourceId === "synth") {
+      this.sampleLoadGeneration += 1;
       this.activateSynthVoices();
       return;
     }
@@ -295,6 +298,9 @@ export class ToneDrumEngine implements DrumEngine {
     files: SampleFiles,
   ): Promise<void> {
     if (!this.tone) return;
+    // Guard against overlapping kit switches on slow devices: only
+    // the most recent apply may install voices / report status.
+    const generation = ++this.sampleLoadGeneration;
     // Start from synths, then override each voice whose sample loads.
     this.activateSynthVoices();
     const Tone = this.tone;
@@ -307,6 +313,7 @@ export class ToneDrumEngine implements DrumEngine {
           url = typeof source === "string" ? source : URL.createObjectURL(source);
           const player = this.getOrCreatePlayer(Tone, `${sourceId}:${voiceId}`);
           await player.load(url);
+          if (generation !== this.sampleLoadGeneration) return false;
           if (!player.loaded) return false;
           this.voices.set(voiceId, (time) => {
             // NB: Player.start(), not restart() — restart is a no-op
@@ -335,6 +342,7 @@ export class ToneDrumEngine implements DrumEngine {
         }
       }),
     );
+    if (generation !== this.sampleLoadGeneration) return;
     this.loadedSampleVoices = VOICE_IDS.filter(
       (voiceId, index) => results[index],
     );
