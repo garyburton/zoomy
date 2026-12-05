@@ -158,6 +158,8 @@ export default function DrumMachine() {
       setSampleStatus(
         `${status.loadedVoices.length}/10 voices sampled (${status.source})`,
       );
+    } else if (status.source.startsWith("upload-")) {
+      setSampleStatus("Uploaded pack ready — hit PLAY or a pad to load it");
     } else {
       setSampleStatus(
         "No local samples found — synth voices in use (see upload below)",

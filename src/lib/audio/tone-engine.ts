@@ -17,7 +17,7 @@ interface ToneSequence {
 /** Minimal structural type for a Tone Player used for samples. */
 interface TonePlayerLike {
   load(url: string): Promise<unknown>;
-  restart(time?: number): unknown;
+  start(time?: number): unknown;
   readonly loaded: boolean;
   readonly volume: { value: number };
   dispose(): unknown;
@@ -286,7 +286,11 @@ export class ToneDrumEngine implements DrumEngine {
           await player.load(url);
           if (!player.loaded) return false;
           this.voices.set(voiceId, (time) => {
-            player.restart(time);
+            // NB: Player.start(), not restart() — restart is a no-op
+            // unless the player is already in "started" state, so
+            // one-shot hits from stopped would silently do nothing.
+            // start() also handles retriggering correctly.
+            player.start(time);
           });
           return true;
         } catch {
