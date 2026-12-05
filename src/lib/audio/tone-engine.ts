@@ -48,6 +48,7 @@ export class ToneDrumEngine implements DrumEngine {
   private startPromise: Promise<void> | null = null;
   private voices = new Map<VoiceId, VoiceTrigger>();
   private synthVoices = new Map<VoiceId, VoiceTrigger>();
+  private masterInput: InstanceType<ToneModule["Gain"]> | null = null;
   private players = new Map<string, TonePlayerLike>();
   private sampleSource: SoundSourceId = "rt234-a";
   private pendingSampleFiles: SampleFiles = {};
@@ -79,6 +80,15 @@ export class ToneDrumEngine implements DrumEngine {
     // invoke ensureStarted() from click/pointer handlers.
     await Tone.start();
     this.tone = Tone;
+    // Master chain: gain staging into a compressor so stacked hits
+    // (kick + hat + crash) don't clip at the destination — clipping
+    // was the main source of crackle, especially on phones.
+    const masterGain = new Tone.Gain(0.85);
+    const compressor = new Tone.Compressor(-20, 3);
+    masterGain.connect(compressor);
+    compressor.toDestination();
+    this.masterInput = masterGain;
+    this.disposables.push(masterGain, compressor);
     this.createVoices(Tone);
     this.activateSynthVoices();
     Tone.getTransport().bpm.value = this.bpm;
@@ -89,49 +99,53 @@ export class ToneDrumEngine implements DrumEngine {
   }
 
   private createVoices(Tone: ToneModule): void {
+    const out = this.masterInput ?? Tone.getDestination();
     const kick = new Tone.MembraneSynth({
       pitchDecay: 0.03,
       octaves: 6,
       oscillator: { type: "sine" },
       envelope: { attack: 0.001, decay: 0.38, sustain: 0.01, release: 0.4 },
-    }).toDestination();
+      volume: -5,
+    }).connect(out);
     this.disposables.push(kick);
     this.synthVoices.set("kick", (time, velocity) => {
       kick.triggerAttackRelease("C1", "8n", time, velocity);
     });
 
-    const snareFilter = new Tone.Filter(1800, "bandpass").toDestination();
+    const snareFilter = new Tone.Filter(1800, "bandpass").connect(out);
     const snare = new Tone.NoiseSynth({
       noise: { type: "white" },
       envelope: { attack: 0.001, decay: 0.17, sustain: 0, release: 0.08 },
+      volume: -7,
     }).connect(snareFilter);
     this.disposables.push(snareFilter, snare);
     this.synthVoices.set("snare", (time, velocity) => {
       snare.triggerAttackRelease("16n", time, velocity);
     });
 
-    const closedHat = new Tone.MetalSynth({
-      harmonicity: 5.1,
-      resonance: 4000,
-      modulationIndex: 32,
-      envelope: { attack: 0.001, decay: 0.06, release: 0.02 },
-      volume: -16,
-    }).toDestination();
-    this.disposables.push(closedHat);
+    // Hats via filtered noise instead of MetalSynth: a MetalSynth is
+    // six always-rendering FM oscillators, and four of them made
+    // phones crackle even though the pattern is tiny.
+    const closedHatFilter = new Tone.Filter(7500, "highpass").connect(out);
+    const closedHat = new Tone.NoiseSynth({
+      noise: { type: "white" },
+      envelope: { attack: 0.001, decay: 0.05, sustain: 0, release: 0.02 },
+      volume: -12,
+    }).connect(closedHatFilter);
+    this.disposables.push(closedHatFilter, closedHat);
     this.synthVoices.set("closedHat", (time, velocity) => {
-      closedHat.triggerAttackRelease("G5", "32n", time, velocity);
+      closedHat.triggerAttackRelease("32n", time, velocity);
     });
 
-    const openHat = new Tone.MetalSynth({
-      harmonicity: 5.1,
-      resonance: 4000,
-      modulationIndex: 32,
-      envelope: { attack: 0.001, decay: 0.3, release: 0.25 },
-      volume: -16,
-    }).toDestination();
-    this.disposables.push(openHat);
+    const openHatFilter = new Tone.Filter(7500, "highpass").connect(out);
+    const openHat = new Tone.NoiseSynth({
+      noise: { type: "white" },
+      envelope: { attack: 0.001, decay: 0.3, sustain: 0, release: 0.2 },
+      volume: -13,
+    }).connect(openHatFilter);
+    this.disposables.push(openHatFilter, openHat);
     this.synthVoices.set("openHat", (time, velocity) => {
-      openHat.triggerAttackRelease("G5", "8n", time, velocity);
+      openHat.triggerAttackRelease("8n", time, velocity);
     });
 
     const tom1 = new Tone.MembraneSynth({
@@ -139,7 +153,8 @@ export class ToneDrumEngine implements DrumEngine {
       octaves: 3,
       oscillator: { type: "sine" },
       envelope: { attack: 0.001, decay: 0.32, sustain: 0.01, release: 0.35 },
-    }).toDestination();
+      volume: -6,
+    }).connect(out);
     this.disposables.push(tom1);
     this.synthVoices.set("tom1", (time, velocity) => {
       tom1.triggerAttackRelease("D2", "8n", time, velocity);
@@ -150,7 +165,8 @@ export class ToneDrumEngine implements DrumEngine {
       octaves: 3.5,
       oscillator: { type: "sine" },
       envelope: { attack: 0.001, decay: 0.36, sustain: 0.01, release: 0.38 },
-    }).toDestination();
+      volume: -6,
+    }).connect(out);
     this.disposables.push(tom2);
     this.synthVoices.set("tom2", (time, velocity) => {
       tom2.triggerAttackRelease("B1", "8n", time, velocity);
@@ -161,31 +177,38 @@ export class ToneDrumEngine implements DrumEngine {
       octaves: 4,
       oscillator: { type: "sine" },
       envelope: { attack: 0.001, decay: 0.4, sustain: 0.01, release: 0.4 },
-    }).toDestination();
+      volume: -6,
+    }).connect(out);
     this.disposables.push(tom3);
     this.synthVoices.set("tom3", (time, velocity) => {
       tom3.triggerAttackRelease("G1", "8n", time, velocity);
     });
 
+    // Crash is the one voice that earns a MetalSynth (it only rings
+    // when actually hit, and it's the sound it's best at).
     const crash = new Tone.MetalSynth({
       harmonicity: 5.1,
       resonance: 5000,
       modulationIndex: 32,
       envelope: { attack: 0.001, decay: 1.1, release: 0.8 },
-      volume: -13,
-    }).toDestination();
+      volume: -18,
+    }).connect(out);
     this.disposables.push(crash);
     this.synthVoices.set("crash", (time, velocity) => {
       crash.triggerAttackRelease("G5", "4n", time, velocity);
     });
 
-    const ride = new Tone.MetalSynth({
-      harmonicity: 8.1,
-      resonance: 6000,
-      modulationIndex: 20,
-      envelope: { attack: 0.001, decay: 0.7, release: 0.4 },
-      volume: -19,
-    }).toDestination();
+    // Ride as a two-oscillator FM bell instead of a second
+    // six-oscillator MetalSynth.
+    const ride = new Tone.FMSynth({
+      harmonicity: 8,
+      modulationIndex: 12,
+      oscillator: { type: "sine" },
+      modulation: { type: "triangle" },
+      envelope: { attack: 0.001, decay: 0.6, sustain: 0, release: 0.3 },
+      modulationEnvelope: { attack: 0.001, decay: 0.2, sustain: 0, release: 0.4 },
+      volume: -16,
+    }).connect(out);
     this.disposables.push(ride);
     this.synthVoices.set("ride", (time, velocity) => {
       ride.triggerAttackRelease("G5", "8n", time, velocity);
@@ -197,8 +220,8 @@ export class ToneDrumEngine implements DrumEngine {
     const extra1 = new Tone.Synth({
       oscillator: { type: "square" },
       envelope: { attack: 0.001, decay: 0.12, sustain: 0, release: 0.08 },
-      volume: -14,
-    }).toDestination();
+      volume: -16,
+    }).connect(out);
     this.disposables.push(extra1);
     this.synthVoices.set("extra1", (time, velocity) => {
       extra1.triggerAttackRelease("A5", "16n", time, velocity);
@@ -284,8 +307,10 @@ export class ToneDrumEngine implements DrumEngine {
   ): TonePlayerLike {
     const existing = this.players.get(cacheKey);
     if (existing) return existing;
-    const player = new Tone.Player().toDestination() as TonePlayerLike;
-    player.volume.value = -6;
+    const player = new Tone.Player().connect(
+      this.masterInput ?? Tone.getDestination(),
+    ) as TonePlayerLike;
+    player.volume.value = -8;
     this.players.set(cacheKey, player);
     this.disposables.push(player);
     return player;

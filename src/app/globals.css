@@ -23,4 +23,18 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
+  /* Stop any wide hardware-panel element from causing a horizontal
+     page zoom/jitter on mobile. */
+  overflow-x: clip;
+}
+
+/* Kill double-tap zoom + tap delay on controls (felt like a
+   "zoom glitch" on the first PLAY tap). */
+button,
+a,
+label,
+input,
+select,
+textarea {
+  touch-action: manipulation;
 }

@@ -393,7 +393,7 @@ export default function DrumMachine() {
   const currentBeat = currentStep >= 0 ? Math.floor(currentStep / 4) + 1 : 0;
 
   return (
-    <main className="min-h-screen bg-zinc-950 px-3 py-5 text-zinc-100 sm:px-6 sm:py-8">
+    <main className="min-h-screen touch-manipulation bg-zinc-950 px-3 py-5 text-zinc-100 [overflow-anchor:none] sm:px-6 sm:py-8">
       <div className="mx-auto w-full max-w-6xl">
         <section
           aria-label="Zoomy RhythmTrak RT-223 drum machine"
@@ -627,12 +627,21 @@ export default function DrumMachine() {
                       void (isPlaying ? stopPlayback() : startPlayback())
                     }
                     className={`flex h-9 w-9 items-center justify-center rounded-full border text-[10px] shadow-[0_3px_0_rgba(0,0,0,0.5)] transition active:translate-y-0.5 disabled:opacity-60 ${
+                      isStarting ? "animate-pulse" : ""
+                    } ${
                       isPlaying
                         ? "border-red-300 bg-red-50 text-red-600 shadow-[0_0_16px_rgba(239,68,68,0.55)]"
                         : "border-neutral-500 bg-neutral-100 text-neutral-900 hover:bg-white"
                     }`}
                   >
-                    ▶
+                    {isPlaying ? "■" : "▶"}
+                    <span className="sr-only">
+                      {isStarting
+                        ? "Starting audio"
+                        : isPlaying
+                          ? "Stop"
+                          : "Play"}
+                    </span>
                   </button>
                 </div>
                 <div className="text-center">
@@ -868,11 +877,14 @@ export default function DrumMachine() {
                   ) : null}
                 </div>
               </div>
-              {sampleStatus ? (
-                <p className="mt-2 font-mono text-[11px] text-amber-200/70">
-                  {sampleStatus}
-                </p>
-              ) : null}
+              {/* Fixed height: appearing text must not shift layout
+                  (that was the first-PLAY "zoom/jump" glitch). */}
+              <p
+                aria-live="polite"
+                className="mt-2 h-4 font-mono text-[11px] text-amber-200/70"
+              >
+                {sampleStatus ?? " "}
+              </p>
               {uploadMessage ? (
                 <p
                   role="status"
@@ -1000,7 +1012,7 @@ export default function DrumMachine() {
                                       : "border-neutral-800 bg-neutral-900 hover:border-neutral-600"
                                   } ${
                                     isCurrent
-                                      ? "ring-2 ring-white ring-offset-1 ring-offset-black brightness-125"
+                                      ? "ring-2 ring-inset ring-white brightness-125"
                                       : ""
                                   } ${
                                     step % 4 === 0 && !active
