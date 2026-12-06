@@ -105,6 +105,10 @@ export default function DrumMachine() {
   );
   const [uploadedKits, setUploadedKits] =
     useState<UploadedKits>(emptyUploadedKits);
+  const [extraSounds, setExtraSounds] = useState<
+    Array<{ name: string; blob: Blob }>
+  >([]);
+  const [selectedExtraName, setSelectedExtraName] = useState("");
   const [sampleStatus, setSampleStatus] = useState<string | null>(null);
   const [archivePassword, setArchivePassword] = useState("");
   const [uploadBusy, setUploadBusy] = useState(false);
@@ -226,14 +230,22 @@ export default function DrumMachine() {
   // Restore a previously uploaded pack from IndexedDB, if any.
   useEffect(() => {
     let cancelled = false;
-    void loadUploadedKits().then(async (kits) => {
+    void loadUploadedKits().then(async ({ kits, extras }) => {
       const counts = countUploadedVoices(kits);
-      if (cancelled || counts.a + counts.b === 0) return;
+      if (cancelled || counts.a + counts.b + extras.length === 0) return;
       uploadRestoredRef.current = true;
       setUploadedKits(kits);
-      const source: SoundSourceId = counts.a > 0 ? "upload-a" : "upload-b";
-      setSoundSource(source);
-      await getEngine().setSampleSource(source, filesForSource(source, kits));
+      setExtraSounds(extras);
+      const engine = getEngine();
+      if (counts.a + counts.b > 0) {
+        const source: SoundSourceId = counts.a > 0 ? "upload-a" : "upload-b";
+        setSoundSource(source);
+        await engine.setSampleSource(source, filesForSource(source, kits));
+      }
+      if (extras.length > 0) {
+        setSelectedExtraName(extras[0].name);
+        await engine.setExtraSample(extras[0].blob);
+      }
       if (!cancelled) refreshSampleStatus();
     });
     return () => {
@@ -348,22 +360,34 @@ export default function DrumMachine() {
       try {
         const result = await processUpload(files, entries, archivePassword);
         const counts = countUploadedVoices(result.kits);
-        if (counts.a + counts.b === 0) {
+        if (counts.a + counts.b === 0 && result.extras.length === 0) {
           throw new Error(
             "No recognizable Kit A / Kit B drum WAVs found in that upload. Drop the sample-pack .rar/.zip, its extracted folder, or loose WAVs named like Kick.wav / Snare.wav / Chh.wav…",
           );
         }
         setUploadedKits(result.kits);
-        void saveUploadedKits(result.kits).catch(() => {
+        setExtraSounds(result.extras);
+        void saveUploadedKits(result.kits, result.extras).catch(() => {
           // Persistence is best-effort (e.g. private browsing).
         });
-        const source: SoundSourceId = counts.a > 0 ? "upload-a" : "upload-b";
-        setSoundSource(source);
-        await getEngine().setSampleSource(source, filesForSource(source, result.kits));
+        const engine = getEngine();
+        if (counts.a + counts.b > 0) {
+          const source: SoundSourceId =
+            counts.a > 0 ? "upload-a" : "upload-b";
+          setSoundSource(source);
+          await engine.setSampleSource(
+            source,
+            filesForSource(source, result.kits),
+          );
+        }
+        if (result.extras.length > 0) {
+          setSelectedExtraName(result.extras[0].name);
+          await engine.setExtraSample(result.extras[0].blob);
+        }
         refreshSampleStatus();
         setUploadMessage({
           kind: "success",
-          text: `Sample pack loaded: ${counts.a} voices in Kit A, ${counts.b} in Kit B — mapped to the pads and kept only in this browser. Hit a pad to hear them.`,
+          text: `Sample pack loaded: ${counts.a} voices in Kit A, ${counts.b} in Kit B, ${result.extras.length} extra percussion sounds — kept only in this browser. Hit a pad to hear them.`,
         });
       } catch (cause) {
         setUploadMessage({
@@ -383,10 +407,14 @@ export default function DrumMachine() {
 
   const handleRemoveUpload = useCallback(async () => {
     setUploadedKits(emptyUploadedKits());
+    setExtraSounds([]);
+    setSelectedExtraName("");
     void clearUploadedKits().catch(() => {});
     setUploadMessage(null);
     await handleSoundSourceChange("synth");
-  }, [handleSoundSourceChange]);
+    await getEngine().setExtraSample(null);
+    refreshSampleStatus();
+  }, [getEngine, handleSoundSourceChange, refreshSampleStatus]);
 
   /** TEMPO button on the hardware: tap a tempo here. */
   const handleTapTempo = () => {
@@ -926,8 +954,35 @@ export default function DrumMachine() {
                   >
                     Upload folder…
                   </label>
+                  {extraSounds.length > 0 ? (
+                    <label className="flex items-center gap-2 text-xs text-neutral-300">
+                      EXTRA 1 SOUND
+                      <select
+                        value={selectedExtraName}
+                        onChange={(event) => {
+                          const name = event.target.value;
+                          setSelectedExtraName(name);
+                          const entry = extraSounds.find(
+                            (s) => s.name === name,
+                          );
+                          void getEngine()
+                            .setExtraSample(entry?.blob ?? null)
+                            .then(() => refreshSampleStatus());
+                        }}
+                        className="max-w-44 rounded-md border border-neutral-700 bg-neutral-800 px-2 py-1.5 text-sm text-neutral-100"
+                        aria-label="Extra 1 percussion sound"
+                      >
+                        {extraSounds.map((sound) => (
+                          <option key={sound.name} value={sound.name}>
+                            {sound.name.replace(/\.wav$/i, "")}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : null}
                   {countUploadedVoices(uploadedKits).a +
-                    countUploadedVoices(uploadedKits).b >
+                    countUploadedVoices(uploadedKits).b +
+                    extraSounds.length >
                   0 ? (
                     <button
                       type="button"

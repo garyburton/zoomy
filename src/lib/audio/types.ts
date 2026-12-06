@@ -88,6 +88,13 @@ export interface DrumEngine {
   getSampleStatus(): SampleStatus;
 
   /**
+   * Override the Extra 1 voice with a user-selected percussion
+   * sample (e.g. from an uploaded RT-123 extras folder). Pass null
+   * to clear the override and return to the kit/synth Extra 1.
+   */
+  setExtraSample(blob: Blob | null): Promise<void>;
+
+  /**
    * Start the 16-step sequencer loop. `getPattern` is read on every
    * step so pattern edits are heard on the next pass without
    * restarting the transport. `onStep` fires via the audio clock's

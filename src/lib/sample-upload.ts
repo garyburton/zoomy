@@ -188,10 +188,43 @@ export function entriesFromFiles(files: File[]): UploadEntry[] {
   }));
 }
 
+export interface UploadedExtraSound {
+  name: string;
+  blob: Blob;
+}
+
 export interface ProcessUploadResult {
   kits: UploadedKits;
+  /** Percussion one-shots not mapped to core pads (Extra 1 picker). */
+  extras: UploadedExtraSound[];
   unmatched: string[];
   totalEntries: number;
+}
+
+/**
+ * Unmatched audio that should be offered in the Extra 1 picker:
+ * standalone percussion (e.g. RT-123 extras), excluding whole-kit
+ * folders (MRT-3B/MRT-3 kits, RT-234 Kit C, SB-246 dumps).
+ */
+function toExtraSounds(
+  entries: UploadEntry[],
+  unmatchedPaths: string[],
+): UploadedExtraSound[] {
+  const byPath = new Map(entries.map((e) => [e.path, e.blob]));
+  const extras: UploadedExtraSound[] = [];
+  for (const path of unmatchedPaths) {
+    const segments = path.split(/[\\/]/).map((s) => s.trim().toLowerCase());
+    const excluded =
+      segments.some((s) => s === "kit c") ||
+      segments.some((s) => s.startsWith("mrt-3") || s === "sb-246");
+    if (excluded) continue;
+    const blob = byPath.get(path);
+    const name = path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+    if (blob && !extras.some((e) => e.name === name)) {
+      extras.push({ name, blob });
+    }
+  }
+  return extras;
 }
 
 /**
@@ -210,7 +243,12 @@ export async function processUpload(
     else if (kind === "rar") allEntries = await entriesFromRar(files[0], password);
   }
   const { kits, unmatched } = matchSampleEntries(allEntries);
-  return { kits, unmatched, totalEntries: allEntries.length };
+  return {
+    kits,
+    extras: toExtraSounds(allEntries, unmatched),
+    unmatched,
+    totalEntries: allEntries.length,
+  };
 }
 
 // ---------------------------------------------------------------------
@@ -220,19 +258,28 @@ export async function processUpload(
 const DB_NAME = "zoomy-samples";
 const STORE_NAME = "voices";
 
-interface StoredVoice {
+interface StoredRecord {
   key: string;
-  kit: "a" | "b";
-  voice: VoiceId;
+  kind: "kit" | "extra";
+  kit?: "a" | "b";
+  voice?: VoiceId;
   filename: string;
   blob: Blob;
 }
 
+interface LoadedUpload {
+  kits: UploadedKits;
+  extras: UploadedExtraSound[];
+}
+
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 1);
+    const request = indexedDB.open(DB_NAME, 2);
     request.onupgradeneeded = () => {
-      request.result.createObjectStore(STORE_NAME, { keyPath: "key" });
+      const db = request.result;
+      if (!db.objectStoreNames.contains(STORE_NAME)) {
+        db.createObjectStore(STORE_NAME, { keyPath: "key" });
+      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
@@ -246,7 +293,10 @@ function requestToPromise<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
-export async function saveUploadedKits(kits: UploadedKits): Promise<void> {
+export async function saveUploadedKits(
+  kits: UploadedKits,
+  extras: UploadedExtraSound[] = [],
+): Promise<void> {
   const db = await openDb();
   const tx = db.transaction(STORE_NAME, "readwrite");
   const store = tx.objectStore(STORE_NAME);
@@ -255,12 +305,21 @@ export async function saveUploadedKits(kits: UploadedKits): Promise<void> {
     for (const [voice, blob] of Object.entries(kits[kit])) {
       store.put({
         key: `${kit}:${voice}`,
+        kind: "kit",
         kit,
         voice: voice as VoiceId,
         filename: voice,
         blob,
-      } satisfies StoredVoice);
+      } satisfies StoredRecord);
     }
+  }
+  for (const extra of extras) {
+    store.put({
+      key: `extra:${extra.name}`,
+      kind: "extra",
+      filename: extra.name,
+      blob: extra.blob,
+    } satisfies StoredRecord);
   }
   await new Promise<void>((resolve, reject) => {
     tx.oncomplete = () => resolve();
@@ -269,24 +328,30 @@ export async function saveUploadedKits(kits: UploadedKits): Promise<void> {
   db.close();
 }
 
-export async function loadUploadedKits(): Promise<UploadedKits> {
+export async function loadUploadedKits(): Promise<LoadedUpload> {
   const kits = emptyUploadedKits();
+  const extras: UploadedExtraSound[] = [];
   try {
     const db = await openDb();
     const tx = db.transaction(STORE_NAME, "readonly");
     const records = await requestToPromise(
-      tx.objectStore(STORE_NAME).getAll() as IDBRequest<StoredVoice[]>,
+      tx.objectStore(STORE_NAME).getAll() as IDBRequest<StoredRecord[]>,
     );
     db.close();
     for (const record of records) {
-      if (record?.blob instanceof Blob) {
+      if (!(record?.blob instanceof Blob)) continue;
+      if (record.kind === "extra") {
+        extras.push({ name: record.filename, blob: record.blob });
+      } else if (record.kit && record.voice) {
+        // kind "kit" records, plus legacy v1 records without `kind`.
         kits[record.kit][record.voice] = record.blob;
       }
     }
   } catch {
     // IndexedDB unavailable (private mode etc.) — treat as no upload.
   }
-  return kits;
+  extras.sort((a, b) => a.name.localeCompare(b.name));
+  return { kits, extras };
 }
 
 export async function clearUploadedKits(): Promise<void> {

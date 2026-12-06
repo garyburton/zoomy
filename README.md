@@ -99,6 +99,9 @@ upgrading that package). Files are matched onto pads by kit
 folder/filename (`src/lib/samples.ts`) and stored in IndexedDB on
 your machine only — nothing is uploaded to a server. Encrypted ZIPs
 aren't supported by JSZip; extract those first and drop the folder.
+Percussion one-shots that don't belong to a core kit (e.g. the
+RT-123 extra sounds) appear in the **EXTRA 1 SOUND** picker and
+play on the Extra 1 pad/row.
 
 ## How the UI maps to the hardware
 
