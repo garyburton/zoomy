@@ -22,7 +22,13 @@ import {
   loadUploadedKits,
   processUpload,
   saveUploadedKits,
+  type UploadEntry,
 } from "@/lib/sample-upload";
+import { factoryKitFiles, factoryKitLabel } from "@/lib/factory-kits";
+import {
+  RT223_KITS,
+  RT223_KIT_CATEGORIES,
+} from "@/lib/rt223-data";
 import {
   PRESETS,
   STEP_COUNT,
@@ -109,6 +115,7 @@ export default function DrumMachine() {
     Array<{ name: string; blob: Blob }>
   >([]);
   const [selectedExtraName, setSelectedExtraName] = useState("");
+  const [samplePool, setSamplePool] = useState<UploadEntry[]>([]);
   const [sampleStatus, setSampleStatus] = useState<string | null>(null);
   const [archivePassword, setArchivePassword] = useState("");
   const [uploadBusy, setUploadBusy] = useState(false);
@@ -159,6 +166,9 @@ export default function DrumMachine() {
           return kits.a;
         case "upload-b":
           return kits.b;
+        default:
+          // kit-N factory presets are built from the pool instead.
+          return {};
       }
     },
     [],
@@ -168,12 +178,19 @@ export default function DrumMachine() {
     const status = engineRef.current?.getSampleStatus();
     if (!status) return;
     let text: string;
+    const factoryIndex = status.source.startsWith("kit-")
+      ? Number(status.source.slice(4))
+      : -1;
+    const sourceLabel =
+      factoryIndex >= 0 ? factoryKitLabel(factoryIndex) : status.source;
     if (status.source === "synth") {
       text = "Synth voices (built-in)";
     } else if (status.loadedVoices.length > 0) {
-      text = `${status.loadedVoices.length}/10 voices sampled (${status.source})`;
+      text = `${status.loadedVoices.length}/10 voices sampled (${sourceLabel})`;
     } else if (status.source.startsWith("upload-")) {
       text = "Uploaded pack ready — hit PLAY or a pad to load it";
+    } else if (factoryIndex >= 0) {
+      text = "Factory kit — synth voices (upload a sample pack for sampled kits)";
     } else if (status.source.startsWith("rt234-")) {
       text = "Local samples ready — hit PLAY or a pad to load them";
     } else {
@@ -230,14 +247,29 @@ export default function DrumMachine() {
   // Restore a previously uploaded pack from IndexedDB, if any.
   useEffect(() => {
     let cancelled = false;
-    void loadUploadedKits().then(async ({ kits, extras }) => {
+    void loadUploadedKits().then(async ({ kits, extras, pool }) => {
       const counts = countUploadedVoices(kits);
-      if (cancelled || counts.a + counts.b + extras.length === 0) return;
+      if (cancelled || counts.a + counts.b + extras.length + pool.length === 0)
+        return;
       uploadRestoredRef.current = true;
       setUploadedKits(kits);
       setExtraSounds(extras);
+      setSamplePool(pool);
       const engine = getEngine();
-      if (counts.a + counts.b > 0) {
+      let savedSource: string | null = null;
+      try {
+        savedSource = localStorage.getItem("zoomy-sound-source");
+      } catch {
+        savedSource = null;
+      }
+      if (savedSource?.startsWith("kit-") && pool.length > 0) {
+        const index = Number(savedSource.slice(4));
+        setSoundSource(savedSource as SoundSourceId);
+        await engine.setSampleSource(
+          savedSource as SoundSourceId,
+          factoryKitFiles(pool, index),
+        );
+      } else if (counts.a + counts.b > 0) {
         const source: SoundSourceId = counts.a > 0 ? "upload-a" : "upload-b";
         setSoundSource(source);
         await engine.setSampleSource(source, filesForSource(source, kits));
@@ -340,16 +372,27 @@ export default function DrumMachine() {
     async (source: SoundSourceId) => {
       setSoundSource(source);
       try {
-        await getEngine().setSampleSource(
-          source,
-          filesForSource(source, uploadedKits),
-        );
+        localStorage.setItem("zoomy-sound-source", source);
+      } catch {
+        // Storage unavailable — selection just won't persist.
+      }
+      try {
+        const files = source.startsWith("kit-")
+          ? factoryKitFiles(samplePool, Number(source.slice(4)))
+          : filesForSource(source, uploadedKits);
+        await getEngine().setSampleSource(source, files);
         refreshSampleStatus();
       } catch {
         refreshSampleStatus();
       }
     },
-    [filesForSource, getEngine, refreshSampleStatus, uploadedKits],
+    [
+      filesForSource,
+      getEngine,
+      refreshSampleStatus,
+      samplePool,
+      uploadedKits,
+    ],
   );
 
   const handleUpload = useCallback(
@@ -367,7 +410,9 @@ export default function DrumMachine() {
         }
         setUploadedKits(result.kits);
         setExtraSounds(result.extras);
-        void saveUploadedKits(result.kits, result.extras).catch(() => {
+        setSamplePool(result.pool);
+        void saveUploadedKits(result.kits, result.extras, result.pool).catch(
+          () => {
           // Persistence is best-effort (e.g. private browsing).
         });
         const engine = getEngine();
@@ -407,6 +452,12 @@ export default function DrumMachine() {
 
   const handleRemoveUpload = useCallback(async () => {
     setUploadedKits(emptyUploadedKits());
+    setSamplePool([]);
+    try {
+      localStorage.removeItem("zoomy-sound-source");
+    } catch {
+      // Ignore storage errors.
+    }
     setExtraSounds([]);
     setSelectedExtraName("");
     void clearUploadedKits().catch(() => {});
@@ -844,6 +895,26 @@ export default function DrumMachine() {
                         Uploaded Kit B ({countUploadedVoices(uploadedKits).b}/10)
                       </option>
                     ) : null}
+                    {RT223_KIT_CATEGORIES.map((category) => {
+                        const startNo = RT223_KITS.findIndex(
+                          (k) => k.category === category.name,
+                        );
+                        return (
+                          <optgroup
+                            key={category.name}
+                            label={category.name}
+                          >
+                            {category.kits.map((name, offset) => {
+                              const no = startNo + offset;
+                              return (
+                                <option key={no} value={`kit-${no}`}>
+                                  {`${String(no).padStart(2, "0")} ${name}`}
+                                </option>
+                              );
+                            })}
+                          </optgroup>
+                        );
+                      })}
                   </select>
                 </label>
               </div>

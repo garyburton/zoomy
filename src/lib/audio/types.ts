@@ -43,7 +43,9 @@ export type SoundSourceId =
   | "rt234-a"
   | "rt234-b"
   | "upload-a"
-  | "upload-b";
+  | "upload-b"
+  /** A factory kit preset (00–69) assembled from pooled samples. */
+  | `kit-${number}`;
 
 export type SampleFiles = Partial<Record<VoiceId, string | Blob>>;
 

@@ -85,6 +85,11 @@ The **SOUND KIT** selector chooses where voices come from:
   fall back to synth.
 - **Uploaded Kit A / Kit B** — a pack you upload in the browser
   (see below).
+- **RT-223 factory kits 00–69** — all 70 named preset kits
+  assembled from the uploaded pool (RT-234/MRT-3B source kits
+  rotated by kit number, category flavour, synth fallback where
+  the pool has no equivalent). Proxy sounds, not the original PCM
+  recordings, which have never been publicly ripped.
 
 ### Uploading a sample pack
 
