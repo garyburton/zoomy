@@ -83,13 +83,13 @@ The **SOUND KIT** selector chooses where voices come from:
   in software, so they are never committed or deployed. On the
   public Vercel deploy this folder doesn't exist and those voices
   fall back to synth.
-- **Uploaded Kit A / Kit B** — a pack you upload in the browser
-  (see below).
 - **RT-223 factory kits 00–69** — all 70 named preset kits
   assembled from the uploaded pool (RT-234/MRT-3B source kits
   rotated by kit number, category flavour, synth fallback where
-  the pool has no equivalent). Proxy sounds, not the original PCM
-  recordings, which have never been publicly ripped.
+  the pool has no equivalent). Shown only once a pack has been
+  uploaded; until then the selector offers just the built-in
+  synth. Proxy sounds, not the original PCM recordings, which
+  have never been publicly ripped.
 
 ### Uploading a sample pack
 
@@ -104,9 +104,6 @@ upgrading that package). Files are matched onto pads by kit
 folder/filename (`src/lib/samples.ts`) and stored in IndexedDB on
 your machine only — nothing is uploaded to a server. Encrypted ZIPs
 aren't supported by JSZip; extract those first and drop the folder.
-Percussion one-shots that don't belong to a core kit (e.g. the
-RT-123 extra sounds) appear in the **EXTRA 1 SOUND** picker and
-play on the Extra 1 pad/row.
 
 ## How the UI maps to the hardware
 

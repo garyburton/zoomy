@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ToneDrumEngine } from "@/lib/audio/tone-engine";
 import type {
   SampleFiles,
@@ -24,7 +24,11 @@ import {
   saveUploadedKits,
   type UploadEntry,
 } from "@/lib/sample-upload";
-import { factoryKitFiles, factoryKitLabel } from "@/lib/factory-kits";
+import {
+  buildSourceKits,
+  factoryKitFiles,
+  factoryKitLabel,
+} from "@/lib/factory-kits";
 import {
   RT223_KITS,
   RT223_KIT_CATEGORIES,
@@ -111,10 +115,6 @@ export default function DrumMachine() {
   );
   const [uploadedKits, setUploadedKits] =
     useState<UploadedKits>(emptyUploadedKits);
-  const [extraSounds, setExtraSounds] = useState<
-    Array<{ name: string; blob: Blob }>
-  >([]);
-  const [selectedExtraName, setSelectedExtraName] = useState("");
   const [samplePool, setSamplePool] = useState<UploadEntry[]>([]);
   const [sampleStatus, setSampleStatus] = useState<string | null>(null);
   const [archivePassword, setArchivePassword] = useState("");
@@ -172,6 +172,11 @@ export default function DrumMachine() {
       }
     },
     [],
+  );
+
+  const hasFactorySources = useMemo(
+    () => buildSourceKits(samplePool).length > 0,
+    [samplePool],
   );
 
   const refreshSampleStatus = useCallback(() => {
@@ -247,13 +252,11 @@ export default function DrumMachine() {
   // Restore a previously uploaded pack from IndexedDB, if any.
   useEffect(() => {
     let cancelled = false;
-    void loadUploadedKits().then(async ({ kits, extras, pool }) => {
+    void loadUploadedKits().then(async ({ kits, pool }) => {
       const counts = countUploadedVoices(kits);
-      if (cancelled || counts.a + counts.b + extras.length + pool.length === 0)
-        return;
+      if (cancelled || counts.a + counts.b + pool.length === 0) return;
       uploadRestoredRef.current = true;
       setUploadedKits(kits);
-      setExtraSounds(extras);
       setSamplePool(pool);
       const engine = getEngine();
       let savedSource: string | null = null;
@@ -262,21 +265,17 @@ export default function DrumMachine() {
       } catch {
         savedSource = null;
       }
-      if (savedSource?.startsWith("kit-") && pool.length > 0) {
-        const index = Number(savedSource.slice(4));
-        setSoundSource(savedSource as SoundSourceId);
-        await engine.setSampleSource(
-          savedSource as SoundSourceId,
-          factoryKitFiles(pool, index),
-        );
-      } else if (counts.a + counts.b > 0) {
-        const source: SoundSourceId = counts.a > 0 ? "upload-a" : "upload-b";
+      // With a pool present, factory kits are the only uploaded
+      // option (Uploaded Kit A/B are gone — kit 00 BASIC is built
+      // from that same Kit A source). Respect a saved synth choice.
+      if (pool.length > 0 && savedSource !== "synth") {
+        const index =
+          savedSource?.startsWith("kit-") && !Number.isNaN(Number(savedSource.slice(4)))
+            ? Number(savedSource.slice(4))
+            : 0;
+        const source = `kit-${index}` as SoundSourceId;
         setSoundSource(source);
-        await engine.setSampleSource(source, filesForSource(source, kits));
-      }
-      if (extras.length > 0) {
-        setSelectedExtraName(extras[0].name);
-        await engine.setExtraSample(extras[0].blob);
+        await engine.setSampleSource(source, factoryKitFiles(pool, index));
       }
       if (!cancelled) refreshSampleStatus();
     });
@@ -409,30 +408,29 @@ export default function DrumMachine() {
           );
         }
         setUploadedKits(result.kits);
-        setExtraSounds(result.extras);
         setSamplePool(result.pool);
-        void saveUploadedKits(result.kits, result.extras, result.pool).catch(
-          () => {
+        void saveUploadedKits(result.kits, [], result.pool).catch(() => {
           // Persistence is best-effort (e.g. private browsing).
         });
         const engine = getEngine();
-        if (counts.a + counts.b > 0) {
-          const source: SoundSourceId =
-            counts.a > 0 ? "upload-a" : "upload-b";
-          setSoundSource(source);
+        if (buildSourceKits(result.pool).length > 0) {
+          // Factory kits are the uploaded-pack interface now:
+          // kit 00 BASIC is built from the Kit A source.
+          setSoundSource("kit-0");
+          try {
+            localStorage.setItem("zoomy-sound-source", "kit-0");
+          } catch {
+            // Ignore storage errors.
+          }
           await engine.setSampleSource(
-            source,
-            filesForSource(source, result.kits),
+            "kit-0",
+            factoryKitFiles(result.pool, 0),
           );
-        }
-        if (result.extras.length > 0) {
-          setSelectedExtraName(result.extras[0].name);
-          await engine.setExtraSample(result.extras[0].blob);
         }
         refreshSampleStatus();
         setUploadMessage({
           kind: "success",
-          text: `Sample pack loaded: ${counts.a} voices in Kit A, ${counts.b} in Kit B, ${result.extras.length} extra percussion sounds — kept only in this browser. Hit a pad to hear them.`,
+          text: `Sample pack loaded: ${counts.a} voices in Kit A, ${counts.b} in Kit B, ${result.extras.length} extra percussion sounds — kept only in this browser. Pick any factory kit below to hear them.`,
         });
       } catch (cause) {
         setUploadMessage({
@@ -447,7 +445,7 @@ export default function DrumMachine() {
         setIsDragOver(false);
       }
     },
-    [archivePassword, filesForSource, getEngine, refreshSampleStatus],
+    [archivePassword, getEngine, refreshSampleStatus],
   );
 
   const handleRemoveUpload = useCallback(async () => {
@@ -458,14 +456,11 @@ export default function DrumMachine() {
     } catch {
       // Ignore storage errors.
     }
-    setExtraSounds([]);
-    setSelectedExtraName("");
     void clearUploadedKits().catch(() => {});
     setUploadMessage(null);
     await handleSoundSourceChange("synth");
-    await getEngine().setExtraSample(null);
     refreshSampleStatus();
-  }, [getEngine, handleSoundSourceChange, refreshSampleStatus]);
+  }, [handleSoundSourceChange, refreshSampleStatus]);
 
   /** TEMPO button on the hardware: tap a tempo here. */
   const handleTapTempo = () => {
@@ -885,17 +880,8 @@ export default function DrumMachine() {
                         RT-234 Kit B (local samples)
                       </option>
                     ) : null}
-                    {countUploadedVoices(uploadedKits).a > 0 ? (
-                      <option value="upload-a">
-                        Uploaded Kit A ({countUploadedVoices(uploadedKits).a}/10)
-                      </option>
-                    ) : null}
-                    {countUploadedVoices(uploadedKits).b > 0 ? (
-                      <option value="upload-b">
-                        Uploaded Kit B ({countUploadedVoices(uploadedKits).b}/10)
-                      </option>
-                    ) : null}
-                    {RT223_KIT_CATEGORIES.map((category) => {
+                    {hasFactorySources
+                      ? RT223_KIT_CATEGORIES.map((category) => {
                         const startNo = RT223_KITS.findIndex(
                           (k) => k.category === category.name,
                         );
@@ -914,7 +900,8 @@ export default function DrumMachine() {
                             })}
                           </optgroup>
                         );
-                      })}
+                      })
+                      : null}
                   </select>
                 </label>
               </div>
@@ -1025,36 +1012,7 @@ export default function DrumMachine() {
                   >
                     Upload folder…
                   </label>
-                  {extraSounds.length > 0 ? (
-                    <label className="flex items-center gap-2 text-xs text-neutral-300">
-                      EXTRA 1 SOUND
-                      <select
-                        value={selectedExtraName}
-                        onChange={(event) => {
-                          const name = event.target.value;
-                          setSelectedExtraName(name);
-                          const entry = extraSounds.find(
-                            (s) => s.name === name,
-                          );
-                          void getEngine()
-                            .setExtraSample(entry?.blob ?? null)
-                            .then(() => refreshSampleStatus());
-                        }}
-                        className="max-w-44 rounded-md border border-neutral-700 bg-neutral-800 px-2 py-1.5 text-sm text-neutral-100"
-                        aria-label="Extra 1 percussion sound"
-                      >
-                        {extraSounds.map((sound) => (
-                          <option key={sound.name} value={sound.name}>
-                            {sound.name.replace(/\.wav$/i, "")}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  ) : null}
-                  {countUploadedVoices(uploadedKits).a +
-                    countUploadedVoices(uploadedKits).b +
-                    extraSounds.length >
-                  0 ? (
+                  {samplePool.length > 0 ? (
                     <button
                       type="button"
                       onClick={() => void handleRemoveUpload()}

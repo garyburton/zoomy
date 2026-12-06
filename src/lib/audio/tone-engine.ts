@@ -54,7 +54,6 @@ export class ToneDrumEngine implements DrumEngine {
   private pendingSampleFiles: SampleFiles = {};
   private sampleLoadGeneration = 0;
   private loadedSampleVoices: VoiceId[] = [];
-  private pendingExtraBlob: Blob | null = null;
   private disposables: Array<{ dispose(): unknown }> = [];
   private sequence: ToneSequence | null = null;
   private patternGetter: (() => Pattern) | null = null;
@@ -162,11 +161,12 @@ export class ToneDrumEngine implements DrumEngine {
       // froze the UI on the first PLAY/pad tap (especially on
       // phones). Synth voices play immediately and are replaced
       // per-voice as each sample finishes loading.
-      void this.applySampleFiles(this.sampleSource, this.pendingSampleFiles)
-        .then(() => this.applyExtraSample())
-        .catch(() => {
-          this.activateSynthVoices();
-        });
+      void this.applySampleFiles(
+        this.sampleSource,
+        this.pendingSampleFiles,
+      ).catch(() => {
+        this.activateSynthVoices();
+      });
     }
   }
 
@@ -338,52 +338,6 @@ export class ToneDrumEngine implements DrumEngine {
       return;
     }
     await this.applySampleFiles(sourceId, files);
-    await this.applyExtraSample();
-  }
-
-  async setExtraSample(blob: Blob | null): Promise<void> {
-    this.pendingExtraBlob = blob;
-    if (!this.tone) return;
-    if (!blob) {
-      if (this.sampleSource === "synth") {
-        this.activateSynthVoices();
-      } else {
-        await this.applySampleFiles(this.sampleSource, this.pendingSampleFiles);
-      }
-      return;
-    }
-    await this.resumeContext();
-    await this.applyExtraSample();
-  }
-
-  private async applyExtraSample(): Promise<void> {
-    if (!this.tone || !this.pendingExtraBlob) return;
-    const Tone = this.tone;
-    const url = URL.createObjectURL(this.pendingExtraBlob);
-    try {
-      const player = this.getOrCreatePlayer(Tone, "extra:custom");
-      await player.load(url);
-      if (!player.loaded) return;
-      this.voices.set("extra1", (time) => {
-        try {
-          player.start(time);
-        } catch {
-          try {
-            player.start(time + 0.01);
-          } catch {
-            // Skip this hit; playback continues.
-          }
-        }
-      });
-      this.loadedSampleVoices = VOICE_IDS.filter(
-        (voiceId) =>
-          voiceId === "extra1" || this.loadedSampleVoices.includes(voiceId),
-      );
-    } catch {
-      // Keep whatever Extra 1 the kit/synth provided.
-    } finally {
-      URL.revokeObjectURL(url);
-    }
   }
 
   getSampleStatus(): SampleStatus {
@@ -411,8 +365,6 @@ export class ToneDrumEngine implements DrumEngine {
       VOICE_IDS.map(async (voiceId) => {
         const source = files[voiceId];
         if (!source) return false;
-        // A user-chosen Extra 1 sample wins over the kit's Extra 1.
-        if (voiceId === "extra1" && this.pendingExtraBlob) return false;
         let url = "";
         try {
           url = typeof source === "string" ? source : URL.createObjectURL(source);
@@ -538,7 +490,6 @@ export class ToneDrumEngine implements DrumEngine {
     this.voices.clear();
     this.synthVoices.clear();
     this.players.clear();
-    this.pendingExtraBlob = null;
     this.loadedSampleVoices = [];
     this.patternGetter = null;
     this.stepCallback = null;
