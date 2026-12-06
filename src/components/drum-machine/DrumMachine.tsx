@@ -314,7 +314,7 @@ export default function DrumMachine() {
   }, []);
 
   const handleBpmChange = useCallback((nextBpm: number) => {
-    const clamped = Math.min(240, Math.max(40, Math.round(nextBpm) || 40));
+    const clamped = Math.min(250, Math.max(40, Math.round(nextBpm) || 40));
     setBpm(clamped);
     engineRef.current?.setBpm(clamped);
   }, []);
@@ -759,7 +759,7 @@ export default function DrumMachine() {
                   <input
                     type="range"
                     min={40}
-                    max={240}
+                    max={250}
                     value={bpm}
                     onChange={(event) =>
                       handleBpmChange(Number(event.target.value))

@@ -1,12 +1,22 @@
 # Zoomy — RhythmTrak RT-223 recreation
 
 A web recreation of the **Zoom RhythmTrak RT-223** drum machine
-(discontinued hardware: 70 drum kits, 12 bass sounds, MIDI IN,
-footswitch input, line in, and DSP effects — comp/EQ, chorus,
-flanging, delay, reverb).
+(discontinued hardware: **213 drum sounds** across **127 kits**
+(70 preprogrammed + user kits), **12 bass sounds/programs**,
+511 rhythm patterns, 100 songs, 13 velocity pads × 3 banks,
+40–250 BPM, MIDI IN, footswitch input, line in, and DSP effects
+— comp/EQ, chorus, flanging, delay, reverb).
 
-Hardware reference used for the styling:
-<https://zoomcorp.com/en/gb/digital-instruments/digital-instruments/rt-223/>
+Hardware references used for the styling and factory data:
+- <https://zoomcorp.com/en/gb/digital-instruments/digital-instruments/rt-223/>
+- Operation manual (appendices: kit list, bass programs, specs):
+  <https://zoomcorp.com/media/documents/RT223_operationManual_english.pdf>
+
+> **Coverage gap (honest status):** the app currently has synth
+> approximations plus the RT-234 Kit A/B proxy samples (~17 unique
+> core sounds) — i.e. a small subset of the RT-223's 213 sounds and
+> none of its 70 factory kits yet. Factory kit/bass names are
+> recorded in `src/lib/rt223-data.ts` for the eventual full build.
 
 ## Stack (latest versions, scaffolded 2026-12-05)
 
@@ -138,7 +148,10 @@ public/
 - [x] Sampled kits: RT-234 Kit A/B locally (gitignored folder) and
       browser uploads (.rar/.zip/folder → IndexedDB), synth fallback
 - [ ] Genuine RT-223 samples if a licence-clean source turns up:
-      map onto pads 0–9 (incl. the remaining Extra pads)
+      the full set is 213 drum sounds over 70 factory kits +
+      12 bass programs (kit/bass names in `src/lib/rt223-data.ts`,
+      from the manual appendix) — we currently cover only a small
+      subset via synths + RT-234 proxy kits
 - [ ] Kits by KIT/PROG category (Rock, R&B, Funk, Hip Hop, …) and the
       12 bass sounds / Bass Program
 - [ ] DSP stage: COMP EQ + REVERB effect buttons (Tone FX bus),
