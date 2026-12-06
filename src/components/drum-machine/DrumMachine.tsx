@@ -195,7 +195,10 @@ export default function DrumMachine() {
     } else if (status.source.startsWith("upload-")) {
       text = "Uploaded pack ready — hit PLAY or a pad to load it";
     } else if (factoryIndex >= 0) {
-      text = "Factory kit — synth voices (upload a sample pack for sampled kits)";
+      text =
+        status.contextState === "not started"
+          ? `${sourceLabel} ready — hit PLAY or a pad to load it`
+          : `${sourceLabel} — synth voices (no sampled voices loaded)`;
     } else if (status.source.startsWith("rt234-")) {
       text = "Local samples ready — hit PLAY or a pad to load them";
     } else {
@@ -430,7 +433,7 @@ export default function DrumMachine() {
         refreshSampleStatus();
         setUploadMessage({
           kind: "success",
-          text: `Sample pack loaded: ${counts.a} voices in Kit A, ${counts.b} in Kit B, ${result.extras.length} extra percussion sounds — kept only in this browser. Pick any factory kit below to hear them.`,
+          text: `Sample pack loaded (${result.pool.length} sounds) — kept only in this browser. All 70 factory kits are now available in the SOUND KIT selector above.`,
         });
       } catch (cause) {
         setUploadMessage({
